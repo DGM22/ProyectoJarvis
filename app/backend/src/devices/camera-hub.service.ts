@@ -23,6 +23,9 @@ type PendingCapture = {
   resolve: (frame: CapturedFrame | null) => void;
 };
 
+/** Ráfaga en curso: junta todos los frames que lleguen después de `notBefore`. */
+type BurstCollector = { notBefore: number; frames: CapturedFrame[] };
+
 /** Un frame más viejo que esto ya no representa la puerta "en vivo". */
 const LAST_FRAME_MAX_AGE_MS = 2000;
 /** Un frame así de reciente sirve como foto sin tocar el stream. */
@@ -49,6 +52,7 @@ export class CameraHubService {
   private readonly cameras = new Map<number, CameraEntry>();
   private readonly viewers = new Set<WebSocket>();
   private readonly pendingCaptures = new Set<PendingCapture>();
+  private readonly bursts = new Set<BurstCollector>();
   private streamOffTimer: NodeJS.Timeout | null = null;
   /** Capturas en curso que mantienen el stream encendido sin viewers. */
   private captureHolds = 0;
@@ -178,11 +182,59 @@ export class CameraHubService {
     }
   }
 
+  /**
+   * Graba la puerta `durationMs` y devuelve hasta `maxFrames` frames
+   * repartidos en ese tiempo (para ver movimiento, p. ej. la prueba de vida).
+   */
+  async captureBurst(
+    durationMs: number,
+    maxFrames: number,
+  ): Promise<CapturedFrame[]> {
+    if (this.cameras.size === 0) {
+      return [];
+    }
+    const wasStreaming = this.isStreaming();
+    this.captureHolds += 1;
+    if (!wasStreaming) {
+      this.setStreaming(true);
+    }
+    const warmup = wasStreaming ? 0 : CAPTURE_WARMUP_MS;
+    const collector: BurstCollector = {
+      notBefore: Date.now() + warmup,
+      frames: [],
+    };
+    this.bursts.add(collector);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, warmup + durationMs));
+    } finally {
+      this.bursts.delete(collector);
+      this.captureHolds -= 1;
+      if (!this.isStreaming()) {
+        this.setStreaming(false);
+      }
+    }
+
+    const frames = collector.frames;
+    if (frames.length <= maxFrames) {
+      return frames;
+    }
+    const step = (frames.length - 1) / (maxFrames - 1);
+    return Array.from(
+      { length: maxFrames },
+      (_, index) => frames[Math.round(index * step)],
+    );
+  }
+
   forwardJpeg(fromDeviceId: number, jpeg: Buffer): void {
     const entry = this.cameras.get(fromDeviceId);
     const at = Date.now();
     if (entry) {
       entry.lastFrame = { jpeg, at };
+    }
+    for (const burst of this.bursts) {
+      if (at >= burst.notBefore) {
+        burst.frames.push({ deviceId: fromDeviceId, jpeg, at });
+      }
     }
     for (const pending of [...this.pendingCaptures]) {
       const frame = { deviceId: fromDeviceId, jpeg, at };
@@ -224,7 +276,9 @@ export class CameraHubService {
     for (const entry of this.cameras.values()) {
       this.sendToCamera(entry.socket, message);
     }
-    this.logger.log(`Camera streaming ${on ? 'on' : 'off'} (${this.cameras.size} cams)`);
+    this.logger.log(
+      `Camera streaming ${on ? 'on' : 'off'} (${this.cameras.size} cams)`,
+    );
   }
 
   private sendToCamera(socket: WebSocket, message: { type: string }): void {

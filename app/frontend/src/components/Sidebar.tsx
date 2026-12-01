@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { Home, Settings, Bot, LogOut, DoorOpen } from 'lucide-react';
+import { Home, Settings, LogOut, DoorOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { JarvisGraphOrb, type OrbState } from '@/components/JarvisGraphOrb';
 import { useAuth, useCurrentUser } from '@/providers/AuthProvider';
@@ -9,7 +9,6 @@ import type { VoiceChatStatus } from '@/types/realtime';
 const NAV_ITEMS = [
   { to: '/', label: 'Inicio', icon: Home },
   { to: '/visits', label: 'Visitas', icon: DoorOpen },
-  { to: '/agents', label: 'Agentes', icon: Bot },
   { to: '/config', label: 'Configuración', icon: Settings },
 ] as const;
 

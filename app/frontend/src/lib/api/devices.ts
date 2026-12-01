@@ -74,3 +74,21 @@ export async function deleteDevice(id: number): Promise<void> {
   });
   await parseJson(response);
 }
+
+/**
+ * Abre la puerta desde la app. Sin `deviceId` el backend usa la puerta de la
+ * consulta (`consultId`) o la primera conectada. `faceFrames` (JPEG en data
+ * URL, cámara frontal) prueba que quien abre es el usuario de la sesión.
+ */
+export async function openDoor(input: {
+  deviceId?: number;
+  consultId?: string;
+  faceFrames: string[];
+}): Promise<{ ok: boolean; deviceId: number; secondsOpen: number }> {
+  const response = await apiFetch(`${API_BASE_URL}/devices/door/open`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return parseJson(response);
+}

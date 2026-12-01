@@ -2,20 +2,20 @@ import { join } from 'path';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import configuration from './config/configuration';
+import { AlertsModule } from './alerts/alerts.module';
 import { AuthModule } from './auth/auth.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 import { DatabaseModule } from './database/database.module';
 import { HomeModule } from './home/home.module';
 import { HealthModule } from './health/health.module';
-import { QueueModule } from './queue/queue.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { SkillsModule } from './skills/skills.module';
 import { WakeWordModule } from './wake-word/wake-word.module';
-import { KnowledgeBaseModule } from './knowledge-base/knowledge-base.module';
 import { DevicesModule } from './devices/devices.module';
 import { HouseholdModule } from './household/household.module';
 import { ConsultModule } from './consult/consult.module';
 
-/** Módulo raíz que compone la configuración y las capacidades de Jarvis. */
+/** Módulo raíz: Jarvis como agente de seguridad de la puerta. */
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -30,12 +30,12 @@ import { ConsultModule } from './consult/consult.module';
       load: [configuration],
     }),
     DatabaseModule,
+    DashboardModule,
     AuthModule,
     HomeModule,
-    QueueModule,
-    KnowledgeBaseModule,
     HouseholdModule,
     ConsultModule,
+    AlertsModule,
     SkillsModule,
     HealthModule,
     RealtimeModule,

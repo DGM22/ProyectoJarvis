@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
-import { BellRing, Bot, Hand, Mic, MicOff, Phone, PhoneOff, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { BellRing, Bot, ChevronDown, Hand, Mic, MicOff, Phone, PhoneOff, X } from 'lucide-react';
 import { CameraLiveView } from '@/components/CameraLiveView';
 import { JarvisGraphOrb, type OrbState } from '@/components/JarvisGraphOrb';
+import { OpenDoorButton } from '@/components/OpenDoorButton';
 import { useCameraStream, type CameraStream } from '@/hooks/useCameraStream';
 import { useConsult } from '@/hooks/useConsult';
 import { IntercomStage, RoundButton } from '@/components/IntercomUi';
 import { useIntercom, type IntercomControls } from '@/hooks/useIntercom';
 import { useRingtone } from '@/hooks/useRingtone';
-import { useDoorbellSlot, useIsDesktop } from '@/providers/DoorbellSlotProvider';
 import { useVoiceSession } from '@/providers/VoiceSessionProvider';
 import { isConsultActive, type ConsultSnapshot, type ConsultStatus } from '@/types/consult';
 import type { VoiceChatStatus } from '@/types/realtime';
@@ -20,6 +19,9 @@ const ENDED_COPY: Partial<Record<ConsultStatus, string>> = {
   closed: 'Consulta terminada.',
   visitor_left: 'El visitante se fue.',
 };
+
+/** Ruta de la llamada a pantalla completa (fuera de ella se ve la burbuja). */
+export const CALL_PATH = '/call';
 
 /** Respeta el notch y la barra de inicio del celular (requiere viewport-fit=cover). */
 const SAFE_AREA =
@@ -48,6 +50,18 @@ function useLockBodyScroll(locked: boolean): void {
       document.body.style.overflow = previous;
     };
   }, [locked]);
+}
+
+/** Segundos desde `since` (ISO), refrescados cada segundo. */
+function useElapsedSince(since: string | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!since) return undefined;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [since]);
+  if (!since) return 0;
+  return Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -113,38 +127,27 @@ function TranscriptTail({ consult, lines }: { consult: ConsultSnapshot; lines: n
 function RingingModal({
   consult,
   camera,
-  inline,
   onAnswer,
   onDecline,
 }: {
   consult: ConsultSnapshot;
   camera: CameraStream;
-  /** Escritorio: tarjeta dentro de la página inicial en vez de pantalla completa. */
-  inline: boolean;
   onAnswer: () => void;
   onDecline: () => void;
 }) {
   const secondsLeft = useSecondsLeft(consult.ringExpiresAt);
-  useLockBodyScroll(!inline);
+  useLockBodyScroll(true);
 
   return (
     <div
-      className={
-        inline
-          ? 'w-full'
-          : 'fixed inset-0 z-[60] flex items-end justify-center bg-bg/80 backdrop-blur-sm sm:items-center sm:p-4'
-      }
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-bg/80 backdrop-blur-sm sm:items-center sm:p-4"
       role="alertdialog"
-      aria-modal={!inline}
+      aria-modal="true"
       aria-labelledby="doorbell-ring-title"
     >
-      {/* Celular: hoja completa desde abajo; escritorio: tarjeta en la página. */}
+      {/* Celular: hoja desde abajo; escritorio: tarjeta centrada. */}
       <div
-        className={
-          inline
-            ? 'flex w-full flex-col gap-4 rounded-2xl border border-accent-600 bg-surface p-5 shadow-glow-lg'
-            : `flex max-h-[100dvh] w-full flex-col gap-4 overflow-y-auto rounded-t-2xl border border-accent-600 bg-surface px-4 shadow-glow-lg sm:max-w-lg sm:rounded-2xl sm:p-5 ${SAFE_AREA}`
-        }
+        className={`flex max-h-[100dvh] w-full flex-col gap-4 overflow-y-auto rounded-t-2xl border border-accent-600 bg-surface px-4 shadow-glow-lg sm:max-w-lg sm:rounded-2xl sm:p-5 ${SAFE_AREA}`}
       >
         <header className="flex items-start gap-3">
           <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent-wash text-accent-400">
@@ -162,11 +165,7 @@ function RingingModal({
           )}
         </header>
 
-        <CameraLiveView
-          compact
-          stream={camera}
-          imageClassName={inline ? 'max-h-[420px]' : 'max-h-[45dvh]'}
-        />
+        <CameraLiveView compact stream={camera} imageClassName="max-h-[40dvh]" />
         <TranscriptTail consult={consult} lines={3} />
 
         <div className="grid grid-cols-2 gap-3">
@@ -187,6 +186,7 @@ function RingingModal({
             Contestar
           </button>
         </div>
+        <OpenDoorButton consultId={consult.id} />
         <p className="text-center text-xs text-text-low">
           Al contestar ves la cámara y Jarvis te cuenta quién es. Puedes hablar tú directo cuando
           quieras.
@@ -263,24 +263,25 @@ function DoorbellCallScreen({
   camera,
   intercom,
   intercomActive,
-  inline,
   onTalkDirect,
   onHangUp,
+  onMinimize,
 }: {
   consult: ConsultSnapshot;
   camera: CameraStream;
   intercom: IntercomControls;
   /** Esta pestaña lleva el interfón de la consulta. */
   intercomActive: boolean;
-  /** Escritorio: dentro de la página inicial en vez de pantalla completa. */
-  inline: boolean;
   onTalkDirect: () => void;
   onHangUp: () => void;
+  /** Sale a la app sin colgar: la llamada sigue en la burbuja. */
+  onMinimize: () => void;
 }) {
   const voice = useVoiceSession();
   const ended = !isConsultActive(consult);
   const live = intercom.status === 'on';
-  useLockBodyScroll(!inline);
+  const elapsed = useElapsedSince(consult.answeredAt ?? consult.createdAt);
+  useLockBodyScroll(true);
 
   const statusText = ended
     ? (ENDED_COPY[consult.status] ?? 'Consulta terminada')
@@ -292,27 +293,26 @@ function DoorbellCallScreen({
 
   return (
     <div
-      role={inline ? 'region' : 'dialog'}
-      aria-modal={!inline}
+      role="dialog"
+      aria-modal="true"
       aria-label="Llamada del timbre"
-      className={
-        inline
-          ? 'w-full rounded-2xl border border-accent-600 bg-surface p-5 shadow-glow-lg'
-          : `fixed inset-0 z-[55] flex flex-col bg-bg bg-glow-top ${SAFE_AREA}`
-      }
+      className={`fixed inset-0 z-[55] flex flex-col bg-bg bg-glow-top ${SAFE_AREA}`}
     >
-      <div
-        className={
-          inline
-            ? 'flex w-full flex-col gap-4'
-            : 'mx-auto flex h-full w-full max-w-lg flex-col gap-3 px-4'
-        }
-      >
-        <header className="flex items-center gap-3">
+      <div className="mx-auto flex h-full w-full max-w-lg flex-col gap-3 px-4 md:max-w-2xl md:gap-4">
+        <header className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onMinimize}
+            aria-label="Minimizar llamada (sigue activa)"
+            title="Minimizar: la llamada sigue"
+            className="-ml-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-text-mid transition-colors hover:bg-raised hover:text-text-hi"
+          >
+            <ChevronDown size={24} />
+          </button>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[.18em] text-text-low">
               <BellRing size={12} />
-              Timbre · {formatElapsed(voice.elapsedSeconds)}
+              Timbre · {formatElapsed(elapsed)}
             </p>
             <p className="truncate text-sm font-semibold text-text-hi">{statusText}</p>
           </div>
@@ -342,7 +342,7 @@ function DoorbellCallScreen({
           compact
           stream={camera}
           className="shrink-0"
-          imageClassName={inline ? 'max-h-[420px]' : 'max-h-[42dvh]'}
+          imageClassName="max-h-[38dvh] md:max-h-[48dvh]"
         />
 
         <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto text-center">
@@ -378,7 +378,7 @@ function DoorbellCallScreen({
           </button>
         )}
 
-        <footer className="flex items-end justify-center gap-8 pb-1">
+        <footer className="flex items-end justify-center gap-5 pb-1 sm:gap-8">
           {intercomActive && !ended ? (
             <RoundButton
               label={intercom.muted ? 'Activar mic' : 'Silenciar'}
@@ -408,9 +408,59 @@ function DoorbellCallScreen({
               <Hand size={22} />
             </RoundButton>
           ) : null}
+          {!ended && <OpenDoorButton variant="round" consultId={consult.id} />}
         </footer>
       </div>
     </div>
+  );
+}
+
+/**
+ * Llamada minimizada: burbuja arriba a la derecha en todas las páginas. Tocarla
+ * regresa a la pantalla completa; la llamada nunca se cuelga por navegar.
+ */
+function CallPill({
+  consult,
+  intercomActive,
+  onExpand,
+}: {
+  consult: ConsultSnapshot;
+  intercomActive: boolean;
+  onExpand: () => void;
+}) {
+  const voice = useVoiceSession();
+  const elapsed = useElapsedSince(consult.answeredAt ?? consult.createdAt);
+  const ended = !isConsultActive(consult);
+  const who = ended
+    ? 'Terminó'
+    : intercomActive
+      ? 'Hablando tú'
+      : voice.status === 'speaking'
+        ? 'Jarvis habla'
+        : 'Jarvis';
+
+  return (
+    <button
+      type="button"
+      onClick={onExpand}
+      aria-label={`Regresar a la llamada del timbre (${who}, ${formatElapsed(elapsed)})`}
+      className="fixed right-14 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex h-10 items-center gap-2 rounded-full border border-ok/60 bg-surface/95 pl-1 pr-3 shadow-glow backdrop-blur transition-colors hover:border-ok md:right-5 md:top-4 md:h-auto md:gap-2.5 md:py-1.5 md:pl-1.5 md:pr-4"
+    >
+      <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-ok text-bg md:h-9 md:w-9">
+        {!ended && <span className="absolute inset-0 rounded-full border border-ok animate-ring" />}
+        <Phone size={15} />
+      </span>
+      {/* Celular: cabe en la cabecera (solo el tiempo). Escritorio: con estado. */}
+      <span className="font-mono text-xs font-semibold text-text-hi md:hidden">
+        {formatElapsed(elapsed)}
+      </span>
+      <span className="hidden flex-col items-start leading-tight md:flex">
+        <span className="text-xs font-semibold text-text-hi">
+          Timbre · {formatElapsed(elapsed)}
+        </span>
+        <span className="text-[11px] text-text-mid">{who} · toca para volver</span>
+      </span>
+    </button>
   );
 }
 
@@ -520,19 +570,46 @@ export function IncomingDoorbellCall() {
 
   const dismiss = (id: string) => setDismissed((previous) => new Set(previous).add(id));
 
-  // Escritorio: la llamada se dibuja dentro de la página inicial (el hueco de
-  // HomePage). Celular: pantalla completa encima de todo.
-  const isDesktop = useIsDesktop();
-  const { slot, setInlineCall } = useDoorbellSlot();
   const navigate = useNavigate();
+  const location = useLocation();
+  const onCallRoute = location.pathname === CALL_PATH;
 
-  let call: ReactNode = null;
+  const openCallView = () => {
+    if (!onCallRoute) navigate(CALL_PATH);
+  };
+  /** Sale de la vista completa sin colgar (regresa a donde estabas). */
+  const leaveCallView = () => {
+    if (!onCallRoute) return;
+    if (location.key !== 'default') {
+      navigate(-1);
+    } else {
+      navigate('/', { replace: true });
+    }
+  };
+
+  // La primera vez que aparece una llamada (contestaste, pediste el interfón o
+  // recargaste con una consulta en curso) se abre a pantalla completa.
+  const panelId = showOwnPanel && panelConsult ? panelConsult.id : null;
+  const openedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (panelId && openedRef.current !== panelId) {
+      openedRef.current = panelId;
+      if (location.pathname !== CALL_PATH) navigate(CALL_PATH);
+    }
+  }, [panelId, location.pathname, navigate]);
+
+  // Sin llamada no hay nada que ver en /call.
+  useEffect(() => {
+    if (onCallRoute && !panelId && !ringing) {
+      navigate('/', { replace: true });
+    }
+  }, [onCallRoute, panelId, ringing, navigate]);
+
   if (ringing) {
-    call = (
+    return (
       <RingingModal
         consult={ringing}
         camera={camera}
-        inline={isDesktop}
         onAnswer={() => {
           requestNotificationPermission();
           accept(ringing.id);
@@ -545,14 +622,21 @@ export function IncomingDoorbellCall() {
         }}
       />
     );
-  } else if (showOwnPanel && panelConsult) {
-    call = (
+  }
+
+  if (showOwnPanel && panelConsult) {
+    if (!onCallRoute) {
+      return (
+        <CallPill consult={panelConsult} intercomActive={intercomEnabled} onExpand={openCallView} />
+      );
+    }
+    return (
       <DoorbellCallScreen
         consult={panelConsult}
         camera={camera}
         intercom={intercom}
         intercomActive={intercomEnabled}
-        inline={isDesktop}
+        onMinimize={leaveCallView}
         onTalkDirect={() => {
           setRequestedHere(panelConsult.id);
           requestIntercom(panelConsult.id);
@@ -565,28 +649,12 @@ export function IncomingDoorbellCall() {
             close(panelConsult.id);
           }
           setRequestedHere(null);
+          dismiss(panelConsult.id);
           stop();
+          leaveCallView();
         }}
       />
     );
-  }
-
-  const inlineCall = isDesktop && call !== null;
-  useEffect(() => {
-    setInlineCall(inlineCall);
-  }, [inlineCall, setInlineCall]);
-  // Si suena estando en otra página, la computadora te lleva al inicio.
-  useEffect(() => {
-    if (inlineCall && !slot) {
-      navigate('/');
-    }
-  }, [inlineCall, slot, navigate]);
-
-  if (call) {
-    if (!isDesktop) {
-      return call;
-    }
-    return slot ? createPortal(call, slot) : null;
   }
 
   if (endedToast) {

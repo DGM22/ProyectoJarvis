@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Actuator } from './models/actuator.model';
+import { SensorReading } from './models/sensor-reading.model';
 import { Sensor, type SensorName } from './models/sensor.model';
 
 /** Sensores que trae cada dispositivo de puerta (el contacto, para después). */
@@ -20,6 +21,8 @@ export class HomeService {
   constructor(
     @InjectModel(Sensor) private readonly sensorModel: typeof Sensor,
     @InjectModel(Actuator) private readonly actuatorModel: typeof Actuator,
+    @InjectModel(SensorReading)
+    private readonly readingModel: typeof SensorReading,
   ) {}
 
   /** Crea los sensores y la bocina por defecto de un dispositivo (idempotente). */
@@ -39,5 +42,29 @@ export class HomeService {
 
   findSensor(deviceId: number, name: SensorName): Promise<Sensor | null> {
     return this.sensorModel.findOne({ where: { deviceId, name } });
+  }
+
+  /**
+   * Guarda una lectura del sensor `name` del dispositivo (p. ej. el contacto
+   * magnético 1 = abierta, 0 = cerrada).
+   *
+   * @returns `false` si el dispositivo no tiene ese sensor registrado.
+   */
+  async recordReading(
+    deviceId: number,
+    name: SensorName,
+    value: number,
+    unit?: string | null,
+  ): Promise<boolean> {
+    const sensor = await this.findSensor(deviceId, name);
+    if (!sensor) {
+      return false;
+    }
+    await this.readingModel.create({
+      sensorId: sensor.id,
+      value,
+      unit: unit ?? null,
+    });
+    return true;
   }
 }

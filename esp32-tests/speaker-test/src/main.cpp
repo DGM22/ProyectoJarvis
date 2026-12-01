@@ -653,6 +653,90 @@ static void testLoopback()
 
 // ---------------------------------------------------------------------
 
+/**
+ * Prueba de cables con multímetro: suelta el I2S y pone 3.3 V en UN pin a la
+ * vez (los demás en 0 V) durante 10 s. Mide voltaje DC en el pin del
+ * MAX98357A contra GND: solo el que dice el monitor debe marcar ~3.3 V.
+ * Incluye GPIO45 para detectar si DIN sigue soldado ahí.
+ */
+static void testPins()
+{
+    struct Step {
+        int gpio;
+        const char *name;
+    };
+    static const Step steps[] = {
+        {AMP_BCLK, "BCLK (GPIO47)"},
+        {AMP_LRC, "LRC  (GPIO48)"},
+        {AMP_DIN, "DIN  (GPIO1)"},
+        {45, "GPIO45 (aqui NO debe haber nada)"},
+    };
+    static const uint32_t STEP_MS = 10000;
+
+    Serial.println();
+    Serial.println("== p. PRUEBA DE CABLES CON MULTIMETRO ==");
+    Serial.println("Multimetro en voltaje DC, punta negra en GND.");
+    Serial.println("Toca con la roja los pines BCLK, LRC y DIN DEL MODULO MAX98357A.");
+    Serial.println("En cada paso solo UNO debe marcar ~3.3 V; los demas ~0 V.");
+    Serial.println("Cualquier tecla cancela.");
+
+    i2s_driver_uninstall(AMP_PORT);
+    for (const Step &s : steps) {
+        gpio_reset_pin((gpio_num_t)s.gpio);
+        pinMode(s.gpio, OUTPUT);
+        digitalWrite(s.gpio, LOW);
+    }
+
+    bool aborted = false;
+    for (const Step &s : steps) {
+        digitalWrite(s.gpio, HIGH);
+        Serial.printf("\n  -> 3.3 V en %s durante %lu s\n", s.name, (unsigned long)(STEP_MS / 1000));
+        if (s.gpio == 45) {
+            Serial.println("     Si ahora DIN del modulo marca 3.3 V: DIN sigue en el 45, pasalo al 1.");
+        } else {
+            Serial.printf("     Solo el pin %s del modulo debe marcar 3.3 V.\n", s.name);
+        }
+        const uint32_t t0 = millis();
+        while (millis() - t0 < STEP_MS) {
+            if (userAbort()) {
+                aborted = true;
+                break;
+            }
+            delay(50);
+        }
+        digitalWrite(s.gpio, LOW);
+        if (aborted) {
+            break;
+        }
+    }
+
+    for (const Step &s : steps) {
+        pinMode(s.gpio, INPUT);
+    }
+    Serial.println(aborted ? "\n  cancelado" : "\n  listo");
+    if (!installAmp()) {
+        Serial.println("!!! no se pudo reiniciar el I2S del amplificador (resetea la placa)");
+    }
+    Serial.println();
+    Serial.println("Otros puntos a medir con el modulo conectado:");
+    Serial.println("  VIN-GND del modulo = ~5 V    SD-GND del modulo = mas de 1.4 V");
+    Serial.println("  Bocina desconectada, en ohms: ~4 ohm (0 = corto, OL = bocina rota)");
+}
+
+/** Tono continuo para medir la salida: 30 s a 1 kHz. */
+static void testLongTone()
+{
+    Serial.println();
+    Serial.println("== c. TONO CONTINUO 1 kHz 30 s (cualquier tecla detiene) ==");
+    Serial.println("Mientras suena, en voltaje DC contra GND en el modulo:");
+    Serial.println("  BCLK ~1.6 V, LRC ~1.6 V, DIN entre 0.1 y 1.6 V.");
+    Serial.println("  Si alguno marca 0 V fijo o 3.3 V fijo, ese cable esta mal.");
+    Serial.println("Y en voltaje AC entre OUT+ y OUT- debe marcar algo (no 0).");
+    ampStart();
+    playTone(1000, 1000, -6, 30000);
+    ampStop();
+}
+
 static void help()
 {
     Serial.println();
@@ -666,6 +750,8 @@ static void help()
     Serial.println("  6  streaming simulado tipo Jarvis con /voz.wav");
     Serial.println("  w  repetir silencio + tono con WiFi transmitiendo");
     Serial.println("  l  loopback: graba 3 s del mic y reproduce");
+    Serial.println("  p  prueba de cables con multimetro (3.3 V en cada pin)");
+    Serial.println("  c  tono continuo 30 s para medir con multimetro");
     Serial.println("  +  / -  volumen software (+/-5%)");
     Serial.printf("  f  lista de archivos     h  ayuda     (volumen %d%%)\n", volumePct);
     Serial.println();
@@ -704,6 +790,8 @@ void loop()
     case '6': testStreaming("/voz.wav"); break;
     case 'w': testWifi(); break;
     case 'l': testLoopback(); break;
+    case 'p': testPins(); break;
+    case 'c': testLongTone(); break;
     case '+': volumePct = min(100, volumePct + 5); Serial.printf("Volumen %d%%\n", volumePct); break;
     case '-': volumePct = max(5, volumePct - 5); Serial.printf("Volumen %d%%\n", volumePct); break;
     case 'f': listFiles(); break;

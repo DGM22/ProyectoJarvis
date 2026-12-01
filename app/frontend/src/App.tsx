@@ -3,12 +3,11 @@ import { JarvisGraphOrb } from '@/components/JarvisGraphOrb';
 import { AppShell } from '@/layouts/AppShell';
 import { HomePage } from '@/pages/HomePage';
 import { ConfigPage } from '@/pages/ConfigPage';
-import { AgentsPage } from '@/pages/AgentsPage';
 import { HistoryPage } from '@/pages/HistoryPage';
 import { LoginPage } from '@/pages/LoginPage';
-import { IncomingDoorbellCall } from '@/components/IncomingDoorbellCall';
+import { CALL_PATH, IncomingDoorbellCall } from '@/components/IncomingDoorbellCall';
+import { ThreatAlert } from '@/components/ThreatAlert';
 import { AuthProvider, useAuth } from '@/providers/AuthProvider';
-import { DoorbellSlotProvider } from '@/providers/DoorbellSlotProvider';
 import { VoiceSessionProvider } from '@/providers/VoiceSessionProvider';
 
 /** La app completa (sockets de voz, cámara y timbre) solo existe con sesión. */
@@ -18,23 +17,26 @@ function AuthenticatedApp() {
     // "Hey Jarvis" sobreviven a cualquier cambio de ruta.
     <VoiceSessionProvider>
       <BrowserRouter>
-        <DoorbellSlotProvider>
-          {/* Fuera de las rutas: el timbre suena en cualquier página. En el
-              celular abre a pantalla completa; en la computadora se dibuja en
-              la página inicial. */}
+        <>
+          {/* Fuera de las rutas: el timbre suena en cualquier página y la
+              llamada (sockets de cámara e interfón) sobrevive a la navegación.
+              En /call se ve a pantalla completa; en otra página, como burbuja. */}
           <IncomingDoorbellCall />
+          {/* Amenaza en la puerta: pantalla roja encima de todo, aparte del timbre. */}
+          <ThreatAlert />
           <Routes>
             <Route element={<AppShell />}>
               <Route index element={<HomePage />} />
               <Route path="visits" element={<HistoryPage />} />
-              <Route path="agents" element={<AgentsPage />} />
               <Route path="config" element={<ConfigPage />} />
             </Route>
-            {/* La vista de chat se quitó: las llamadas viven en el inicio. */}
+            {/* La pantalla de la llamada la dibuja IncomingDoorbellCall. */}
+            <Route path={CALL_PATH} element={null} />
+            {/* La vista de chat se quitó. */}
             <Route path="session" element={<Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </DoorbellSlotProvider>
+        </>
       </BrowserRouter>
     </VoiceSessionProvider>
   );

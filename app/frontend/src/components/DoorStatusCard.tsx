@@ -27,9 +27,9 @@ function Tile({
     danger: 'text-danger-soft',
   };
   return (
-    <div className="rounded-2xl border border-border bg-surface px-2 py-3 text-center">
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-border bg-surface px-1 py-2.5 text-center sm:px-2 sm:py-3">
       <p className={cn('text-title leading-none', tones[tone])}>{value}</p>
-      <p className="mt-1.5 text-[11px] leading-tight text-text-low">{label}</p>
+      <p className="mt-1.5 text-[10.5px] leading-tight text-text-low sm:text-[11px]">{label}</p>
     </div>
   );
 }
@@ -46,8 +46,8 @@ export function DoorStatusCard({ status }: { status: HomeStatus }) {
   return (
     <section className="w-full space-y-3" aria-label="Estado de la puerta">
       <div className="rounded-2xl border border-border bg-surface p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+          <div className="min-w-0 flex-1 basis-48">
             <p className="flex items-center gap-2 text-sm font-semibold text-text-hi">
               <span
                 aria-hidden="true"
@@ -81,7 +81,7 @@ export function DoorStatusCard({ status }: { status: HomeStatus }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
         <Tile value={total} label="visitas hoy" />
         <Tile value={summary?.byAi ?? 0} label="atendió Jarvis" tone="accent" />
         <Tile value={summary?.byOwner ?? 0} label="contestaste" tone="ok" />

@@ -29,12 +29,12 @@
  *    suaviza los flancos y evita que el mic cuente pulsos de más (datos rotos).
  *  - MIC_BIT_SHIFT: bits a recorrer si los datos llegan desfasados.
  *  - MIC_GAIN_SHIFT: ganancia en potencias de 2 al pasar de 24 a 16 bits
- *    (1 = x2; con x4 la voz cercana llegaba recortada a 32767).
+ *    (0 = x1; con x2 la voz cercana llegaba recortada a 32767, con x4 peor).
  */
 static constexpr i2s_comm_format_t MIC_FORMAT = I2S_COMM_FORMAT_STAND_I2S;
 static constexpr gpio_drive_cap_t MIC_CLK_DRIVE = GPIO_DRIVE_CAP_0;
 static constexpr int MIC_BIT_SHIFT = 0;
-static constexpr int MIC_GAIN_SHIFT = 1;
+static constexpr int MIC_GAIN_SHIFT = 0;
 /** Pasa-altas ~80 Hz a 16 kHz: quita DC y retumbe del mic. */
 static constexpr float MIC_HPF_ALPHA = 0.969f;
 /** Piso de ruido arriba de esto en silencio = datos corruptos (cableado). */
@@ -47,10 +47,10 @@ static constexpr uint32_t SESSION_REQUEST_TIMEOUT_MS = 12000;
  */
 static constexpr uint32_t CALL_SILENCE_HANGUP_MS = 10000;
 /**
- * Pico PCM16 que cuenta como voz del visitante. En reposo el mic ronda
- * 2000–5000; por debajo de esto el ruido no mantiene la llamada.
+ * Pico PCM16 que cuenta como voz del visitante. Con MIC_GAIN_SHIFT=0 el mic
+ * en reposo ronda 1000–2500; por debajo de esto el ruido no mantiene la llamada.
  */
-static constexpr int32_t VISITOR_SPEECH_PEAK = 10000;
+static constexpr int32_t VISITOR_SPEECH_PEAK = 5000;
 
 /** 1 = imprime estadísticas de audio cada segundo durante la conversación. */
 #define VOICE_DEBUG 1
@@ -92,10 +92,28 @@ static constexpr uint32_t INTERCOM_PREBUFFER_MAX_WAIT_MS = 80;
 static constexpr uint32_t INTERCOM_ECHO_HOLD_MS = 250;
 static constexpr uint32_t INTERCOM_AMP_IDLE_OFF_MS = 350;
 /**
- * Volumen 0..256 (256 = sin cambio). La voz de OpenAI viene casi a escala
- * completa; cerca de 256 el MAX98357A (9 dB de ganancia) satura y pita.
+ * Cadena de salida a la bocina (para que se oiga fuerte sin que pite):
+ *   pasa-altas → ganancia → compresor → limitador suave.
+ * Antes era un VOLUME lineal de 200/256: subirlo recortaba los picos (pitaba)
+ * mientras las partes suaves seguían bajitas.
+ *  - OUT_HPF_HZ: la bocina chica no da graves; quitarlos libera potencia y
+ *    evita que distorsione.
+ *  - OUT_MAKEUP_GAIN: cuánto se sube la voz antes del compresor. Medido con
+ *    speaker-test/data/voz.wav: 3.0 suena ~9 dB más fuerte que el VOLUME 200
+ *    anterior y el limitador casi no entra (0.08 % de muestras).
+ *    El compresor y el limitador evitan que los picos se recorten.
+ *  - OUT_COMP_*: arriba del umbral, la señal sube 1/RATIO de lo que subiría.
+ *  - OUT_CEILING: techo del limitador (fracción de escala completa).
+ * Si pita o truena: baja OUT_MAKEUP_GAIN (2.0 ≈ +5 dB) o revisa la alimentación del amp.
  */
-static constexpr int32_t VOLUME = 200;
+static constexpr float OUT_HPF_HZ = 200.0f;
+static constexpr float OUT_MAKEUP_GAIN = 3.0f;
+static constexpr float OUT_COMP_THRESHOLD = 0.45f; // ≈ -7 dBFS
+static constexpr float OUT_COMP_RATIO = 3.0f;
+static constexpr float OUT_COMP_ATTACK_MS = 1.0f;
+static constexpr float OUT_COMP_RELEASE_MS = 80.0f;
+static constexpr float OUT_LIMIT_KNEE = 0.75f;
+static constexpr float OUT_CEILING = 0.92f;
 /** Rampa al arrancar a sonar (y tras cada hueco) para que no truene. */
 static constexpr uint32_t FADE_IN_SAMPLES = SAMPLE_RATE / 50;
 /** Rampa de salida cuando se acaba el audio: evita el chasquido del corte a 0. */
@@ -147,6 +165,8 @@ struct VoiceStats {
     volatile uint32_t underruns = 0;
     volatile uint32_t i2sShort = 0;
     volatile int32_t micPeak = 0;
+    // Pico de lo que se escribe a la bocina (tras OutputDsp): 0 = el server manda silencio.
+    volatile int32_t outPeak = 0;
     volatile uint32_t maxBufMs = 0;
     volatile uint32_t txFailed = 0;
     volatile uint32_t oddChunks = 0;
@@ -259,6 +279,68 @@ static void ampOnOff(bool &ampOn, bool want)
     Serial.printf("voz: amplificador %s\n", want ? "ON" : "OFF");
 }
 
+/** Pasa-altas + compresor + limitador de la voz de Jarvis (ver OUT_*). */
+class OutputDsp
+{
+public:
+    OutputDsp()
+    {
+        // Biquad pasa-altas (RBJ), Q = 0.707.
+        const float w0 = 2.0f * PI * OUT_HPF_HZ / SAMPLE_RATE;
+        const float alpha = sinf(w0) / (2.0f * 0.7071f);
+        const float cw = cosf(w0);
+        const float a0 = 1.0f + alpha;
+        b0_ = (1.0f + cw) / 2.0f / a0;
+        b1_ = -(1.0f + cw) / a0;
+        b2_ = b0_;
+        a1_ = -2.0f * cw / a0;
+        a2_ = (1.0f - alpha) / a0;
+        attack_ = expf(-1000.0f / (OUT_COMP_ATTACK_MS * SAMPLE_RATE));
+        release_ = expf(-1000.0f / (OUT_COMP_RELEASE_MS * SAMPLE_RATE));
+    }
+
+    void reset()
+    {
+        x1_ = x2_ = y1_ = y2_ = 0;
+        env_ = 0;
+    }
+
+    /** Muestra PCM16 → muestra PCM16 procesada. */
+    int16_t process(int16_t in)
+    {
+        const float x = in / 32768.0f;
+        float y = b0_ * x + b1_ * x1_ + b2_ * x2_ - a1_ * y1_ - a2_ * y2_;
+        x2_ = x1_;
+        x1_ = x;
+        y2_ = y1_;
+        y1_ = y;
+
+        y *= OUT_MAKEUP_GAIN;
+
+        const float level = fabsf(y);
+        env_ = level > env_ ? attack_ * env_ + (1.0f - attack_) * level
+                            : release_ * env_ + (1.0f - release_) * level;
+        if (env_ > OUT_COMP_THRESHOLD) {
+            y *= powf(OUT_COMP_THRESHOLD / env_, 1.0f - 1.0f / OUT_COMP_RATIO);
+        }
+
+        // Limitador suave: lineal hasta la rodilla, luego tanh hacia el techo.
+        const float a = fabsf(y);
+        if (a > OUT_LIMIT_KNEE) {
+            const float room = OUT_CEILING - OUT_LIMIT_KNEE;
+            const float limited = OUT_LIMIT_KNEE + room * tanhf((a - OUT_LIMIT_KNEE) / room);
+            y = y < 0 ? -limited : limited;
+        }
+        return (int16_t)lrintf(y * 32767.0f);
+    }
+
+private:
+    float b0_, b1_, b2_, a1_, a2_;
+    float x1_ = 0, x2_ = 0, y1_ = 0, y2_ = 0;
+    float attack_, release_;
+    float env_ = 0;
+};
+
 /** Saca la voz de Jarvis del buffer y la manda a la bocina (mono → estéreo). */
 static void playbackTask(void *)
 {
@@ -267,6 +349,7 @@ static void playbackTask(void *)
     bool playing = false;
     bool ampOn = false;
     uint32_t waitStartMs = 0;
+    OutputDsp dsp;
     uint32_t fadePos = FADE_IN_SAMPLES;
 
     for (;;) {
@@ -301,6 +384,7 @@ static void playbackTask(void *)
             waitStartMs = 0;
             playing = true;
             fadePos = 0;
+            dsp.reset();
             ampOnOff(ampOn, true);
 #if VOICE_DEBUG
             Serial.printf("voz: reproduciendo (colchon %u ms)\n",
@@ -326,7 +410,7 @@ static void playbackTask(void *)
         const size_t fadeOutFrom =
             lastBlock && samples > FADE_OUT_SAMPLES ? samples - FADE_OUT_SAMPLES : samples;
         for (size_t i = 0; i < samples; i++) {
-            int32_t s = (mono[i] * VOLUME) >> 8;
+            int32_t s = dsp.process(mono[i]);
             if (fadePos < FADE_IN_SAMPLES) {
                 s = s * (int32_t)fadePos / (int32_t)FADE_IN_SAMPLES;
                 fadePos++;
@@ -336,6 +420,9 @@ static void playbackTask(void *)
             }
             stereo[2 * i] = (int16_t)s;
             stereo[2 * i + 1] = (int16_t)s;
+            if (abs(s) > stats.outPeak) {
+                stats.outPeak = abs(s);
+            }
         }
         size_t written = 0;
         const size_t bytes = samples * 2 * sizeof(int16_t);
@@ -511,6 +598,13 @@ static void checkMicHealth()
     }
 }
 
+static void sendDoorState(bool open)
+{
+    voiceWs.sendTXT(open ? "{\"type\":\"door.state\",\"state\":\"open\"}"
+                         : "{\"type\":\"door.state\",\"state\":\"closed\"}");
+    Serial.printf("puerta: reportada %s\n", open ? "abierta" : "cerrada");
+}
+
 static bool isType(const char *json, const char *type)
 {
     char needle[48];
@@ -588,9 +682,12 @@ static void handleText(const char *json)
         intercomMode = false;
         Serial.println("voz: interfon terminado, regresa la IA");
     } else if (isType(json, "door.open")) {
-        // {"type":"door.open","holdMs":5000}: el dueño pasó la verificación facial.
+        // {"type":"door.open","holdMs":5000}: acceso concedido (rostro o app).
         const char *hold = strstr(json, "\"holdMs\":");
         doorOpen(hold ? (uint32_t)strtoul(hold + 9, nullptr, 10) : 0);
+    } else if (isType(json, "door.close")) {
+        // Asegurar la puerta: cierra y el cambio se reporta con door.state.
+        doorClose();
     } else if (isType(json, "inbound.start")) {
         sessionRequestMs = millis();
         setState(VoiceState::Requesting, "inbound.start");
@@ -621,8 +718,12 @@ static void onVoiceEvent(WStype_t type, uint8_t *payload, size_t length)
     case WStype_CONNECTED:
         wsConnected = true;
         Serial.printf("voz: WS conectado (%.*s)\n", (int)length, (const char *)payload);
-        voiceWs.sendTXT("{\"type\":\"hello\",\"firmwareVersion\":\"0.8.0-cam\","
-                        "\"capabilities\":[\"audio\",\"door\"]}");
+        voiceWs.sendTXT("{\"type\":\"hello\",\"firmwareVersion\":\"0.9.0-cam\","
+                        "\"capabilities\":[\"audio\",\"door\",\"door.state\"]}");
+        // Estado inicial para que el backend pueda validar la puerta desde ya.
+        if (doorIsOpen() || doorIsClosed()) {
+            sendDoorState(doorIsOpen());
+        }
         break;
     case WStype_TEXT: {
         char buf[384];
@@ -692,14 +793,14 @@ static void logStats()
 
     Serial.printf(
         "voz[%s%s] rx=%lu ms de audio (%lu chunks) buf=%u ms max=%lu | tx=%lu frames"
-        " | mic pico=%ld piso=%.0fdBFS | cortes=%lu i2s_lento=%lu perdidos=%lu B"
+        " | bocina pico=%ld | mic pico=%ld piso=%.0fdBFS | cortes=%lu i2s_lento=%lu perdidos=%lu B"
         " tx_fallo=%lu impares=%lu | heap=%u psram=%u\n",
         stateName(state), serverSpeaking ? ",habla" : ",escucha",
         (unsigned long)(stats.rxBytes / BYTES_PER_MS * 1000 / dt),
         (unsigned long)stats.rxChunks,
         (unsigned)(xStreamBufferBytesAvailable(playBuf) / BYTES_PER_MS),
         (unsigned long)stats.maxBufMs, (unsigned long)stats.txFrames,
-        (long)stats.micPeak, micNoiseDbfs(), (unsigned long)stats.underruns,
+        (long)stats.outPeak, (long)stats.micPeak, micNoiseDbfs(), (unsigned long)stats.underruns,
         (unsigned long)stats.i2sShort, (unsigned long)stats.rxDropped,
         (unsigned long)stats.txFailed, (unsigned long)stats.oddChunks,
         (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
@@ -758,6 +859,11 @@ void voiceLoop()
     }
     voiceWs.loop();
     logStats();
+
+    bool doorOpenNow = false;
+    if (wsConnected && doorTakeStateChange(&doorOpenNow)) {
+        sendDoorState(doorOpenNow);
+    }
 
     if (state == VoiceState::Requesting &&
         millis() - sessionRequestMs > SESSION_REQUEST_TIMEOUT_MS) {

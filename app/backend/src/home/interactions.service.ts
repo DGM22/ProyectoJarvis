@@ -4,6 +4,7 @@ import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { ConsultService } from '../consult/consult.service';
 import type { ConsultEvent } from '../consult/consult.types';
+import { DemoApiService } from './demo-api.service';
 import { HomeService } from './home.service';
 import { Access } from './models/access.model';
 import { ActuatorActivation } from './models/actuator-activation.model';
@@ -44,7 +45,14 @@ export interface VisitSummary {
   lastVisitAt: string | null;
 }
 
-export type HistoryFilter = 'all' | 'ai' | 'owner' | 'recognized' | 'missed';
+export type HistoryFilter =
+  | 'all'
+  | 'ai'
+  | 'owner'
+  | 'recognized'
+  | 'unrecognized'
+  | 'missed'
+  | 'door_opened';
 
 export interface VisitHistoryItem {
   id: number;
@@ -54,8 +62,18 @@ export interface VisitHistoryItem {
   deviceName: string;
   transcript: string | null;
   consultId: string | null;
-  recognition: { recognized: boolean; personName: string | null; confidence: number | null } | null;
-  notifications: Array<{ personName: string; response: string | null; respondedAt: string | null }>;
+  recognition: {
+    recognized: boolean;
+    personName: string | null;
+    confidence: number | null;
+  } | null;
+  notifications: Array<{
+    personName: string;
+    response: string | null;
+    respondedAt: string | null;
+  }>;
+  /** Se concedió acceso (se abrió la puerta) durante la visita. */
+  doorOpened: boolean;
   aiResponses: number;
   errors: number;
 }
@@ -74,22 +92,29 @@ export class InteractionsService implements OnModuleInit {
   constructor(
     private readonly homeService: HomeService,
     private readonly consultService: ConsultService,
-    @InjectModel(Interaction) private readonly interactionModel: typeof Interaction,
+    @InjectModel(Interaction)
+    private readonly interactionModel: typeof Interaction,
     @InjectModel(Actuator) private readonly actuatorModel: typeof Actuator,
-    @InjectModel(AiResponse) private readonly aiResponseModel: typeof AiResponse,
+    @InjectModel(AiResponse)
+    private readonly aiResponseModel: typeof AiResponse,
     @InjectModel(OwnerNotification)
     private readonly notificationModel: typeof OwnerNotification,
-    @InjectModel(Recognition) private readonly recognitionModel: typeof Recognition,
-    @InjectModel(PipelineError) private readonly errorModel: typeof PipelineError,
+    @InjectModel(Recognition)
+    private readonly recognitionModel: typeof Recognition,
+    @InjectModel(PipelineError)
+    private readonly errorModel: typeof PipelineError,
     @InjectModel(Access) private readonly accessModel: typeof Access,
     @InjectModel(ActuatorActivation)
     private readonly activationModel: typeof ActuatorActivation,
     @InjectConnection() private readonly sequelize: Sequelize,
+    private readonly demoApi: DemoApiService,
   ) {}
 
   onModuleInit(): void {
     this.consultService.addListener((event) => {
-      void this.safely(`consult ${event.type}`, () => this.onConsultEvent(event));
+      void this.safely(`consult ${event.type}`, () =>
+        this.onConsultEvent(event),
+      );
     });
   }
 
@@ -99,6 +124,7 @@ export class InteractionsService implements OnModuleInit {
     deviceId: number,
     reason: VisitReason,
     note?: string,
+    apiInteractionId?: number,
   ): Promise<void> {
     await this.safely('start visit', async () => {
       await this.homeService.ensureDeviceDefaults(deviceId);
@@ -107,12 +133,19 @@ export class InteractionsService implements OnModuleInit {
         reason === 'button' ? 'doorbell_button' : 'microphone',
       );
       if (!sensor) return;
-      const speaker = await this.actuatorModel.findOne({ where: { deviceId, type: 'speaker' } });
+      const speaker = await this.actuatorModel.findOne({
+        where: { deviceId, type: 'speaker' },
+      });
+      const reasonText = (
+        note ? `${REASON_TEXT[reason]} · ${note}` : REASON_TEXT[reason]
+      ).slice(0, 100);
       const interaction = await this.interactionModel.create({
         sensorId: sensor.id,
-        reason: (note ? `${REASON_TEXT[reason]} · ${note}` : REASON_TEXT[reason]).slice(0, 100),
+        reason: reasonText,
         handledByAi: true,
       });
+      // El ESP32 ya creó la interacción en Flask: las respuestas de la IA van a ese id.
+      this.demoApi.linkInteraction(interaction.id, apiInteractionId);
       this.live.set(sessionKey, {
         interactionId: interaction.id,
         deviceId,
@@ -131,7 +164,10 @@ export class InteractionsService implements OnModuleInit {
       if (!sensor) return;
       await this.interactionModel.create({
         sensorId: sensor.id,
-        reason: `Hablaste por la puerta desde la app (${personName})`.slice(0, 100),
+        reason: `Hablaste por la puerta desde la app (${personName})`.slice(
+          0,
+          100,
+        ),
         handledByAi: false,
       });
     });
@@ -142,12 +178,11 @@ export class InteractionsService implements OnModuleInit {
     const visit = this.live.get(sessionKey);
     this.live.delete(sessionKey);
     if (!visit) return;
+    const transcript = visit.lines.length > 0 ? visit.lines.join('\n') : null;
+    this.demoApi.interactionEnded(visit.interactionId);
     await this.safely('end visit', async () => {
       await this.interactionModel.update(
-        {
-          transcript: visit.lines.length > 0 ? visit.lines.join('\n') : null,
-          handledByAi: !visit.ownerAnswered,
-        },
+        { transcript, handledByAi: !visit.ownerAnswered },
         { where: { id: visit.interactionId } },
       );
       // Avisos que nadie contestó antes de que se fuera el visitante.
@@ -164,7 +199,9 @@ export class InteractionsService implements OnModuleInit {
     code: string,
     description: string,
   ): Promise<void> {
-    const interactionId = sessionKey ? (this.live.get(sessionKey)?.interactionId ?? null) : null;
+    const interactionId = sessionKey
+      ? (this.live.get(sessionKey)?.interactionId ?? null)
+      : null;
     await this.safely('record error', () =>
       this.errorModel.create({
         deviceId,
@@ -178,7 +215,11 @@ export class InteractionsService implements OnModuleInit {
   /** Resultado del reconocimiento facial de la visita en curso. */
   async recordRecognition(
     sessionKey: string,
-    result: { recognized: boolean; personId: number | null; confidence: number | null },
+    result: {
+      recognized: boolean;
+      personId: number | null;
+      confidence: number | null;
+    },
   ): Promise<void> {
     const visit = this.live.get(sessionKey);
     if (!visit) return;
@@ -188,42 +229,87 @@ export class InteractionsService implements OnModuleInit {
         recognized: result.recognized,
         personId: result.recognized ? result.personId : null,
         confidence:
-          result.confidence === null ? null : Math.min(1, Math.max(0, result.confidence)).toFixed(3),
+          result.confidence === null
+            ? null
+            : Math.min(1, Math.max(0, result.confidence)).toFixed(3),
       }),
     );
   }
 
-  /** El servo abrió la puerta para el dueño verificado: acceso + activación. */
+  /** El servo abrió la puerta a alguien reconocido: acceso + activación. */
   async recordDoorOpened(
     sessionKey: string,
     personId: number | null,
     holdMs: number,
+    /** Placa cuyo servo abrió; si no se da, la del timbre de la visita. */
+    doorDeviceId?: number,
   ): Promise<void> {
     const visit = this.live.get(sessionKey);
     if (!visit) return;
-    await this.safely('record door opened', async () => {
-      const [servo] = await this.actuatorModel.findOrCreate({
-        where: { deviceId: visit.deviceId, type: 'servo' },
-        defaults: {
-          deviceId: visit.deviceId,
-          type: 'servo',
-          pairedSensorId: null,
-        },
-      });
-      const startedAt = new Date();
-      await this.activationModel.create({
-        actuatorId: servo.id,
-        interactionId: visit.interactionId,
-        startedAt,
-        endedAt: new Date(startedAt.getTime() + holdMs),
-      });
-      await this.accessModel.create({
-        interactionId: visit.interactionId,
+    await this.safely('record door opened', () =>
+      this.saveDoorOpened(
+        visit.interactionId,
+        doorDeviceId ?? visit.deviceId,
         personId,
-        secondsOpen: Math.round(holdMs / 1000),
-        accessGranted: true,
-        completed: true,
+        holdMs,
+      ),
+    );
+  }
+
+  /**
+   * Alguien de la casa abrió la puerta desde la app. Si hay una visita en
+   * curso queda en ella; si no, se registra como evento propio de la puerta.
+   */
+  async recordRemoteDoorOpened(
+    deviceId: number,
+    sessionKey: string | null,
+    holdMs: number,
+  ): Promise<void> {
+    const visit = sessionKey ? this.live.get(sessionKey) : undefined;
+    await this.safely('record remote door open', async () => {
+      if (visit) {
+        visit.ownerAnswered = true;
+        await this.saveDoorOpened(visit.interactionId, deviceId, null, holdMs);
+        return;
+      }
+      await this.homeService.ensureDeviceDefaults(deviceId);
+      const sensor = await this.homeService.findSensor(
+        deviceId,
+        'door_contact',
+      );
+      if (!sensor) return;
+      const interaction = await this.interactionModel.create({
+        sensorId: sensor.id,
+        reason: 'Puerta abierta desde la app',
+        handledByAi: false,
       });
+      await this.saveDoorOpened(interaction.id, deviceId, null, holdMs);
+    });
+  }
+
+  private async saveDoorOpened(
+    interactionId: number,
+    deviceId: number,
+    personId: number | null,
+    holdMs: number,
+  ): Promise<void> {
+    const [servo] = await this.actuatorModel.findOrCreate({
+      where: { deviceId, type: 'servo' },
+      defaults: { deviceId, type: 'servo', pairedSensorId: null },
+    });
+    const startedAt = new Date();
+    await this.activationModel.create({
+      actuatorId: servo.id,
+      interactionId,
+      startedAt,
+      endedAt: new Date(startedAt.getTime() + holdMs),
+    });
+    await this.accessModel.create({
+      interactionId,
+      personId,
+      secondsOpen: Math.round(holdMs / 1000),
+      accessGranted: true,
+      completed: true,
     });
   }
 
@@ -255,7 +341,9 @@ export class InteractionsService implements OnModuleInit {
       byAi: row.by_ai,
       byOwner: row.by_owner,
       missed: row.missed,
-      lastVisitAt: row.last_visit_at ? new Date(row.last_visit_at).toISOString() : null,
+      lastVisitAt: row.last_visit_at
+        ? new Date(row.last_visit_at).toISOString()
+        : null,
     };
   }
 
@@ -263,6 +351,8 @@ export class InteractionsService implements OnModuleInit {
   async history(options: {
     limit: number;
     before?: number;
+    /** Solo eventos a partir de esta fecha. */
+    since?: Date;
     filter: HistoryFilter;
   }): Promise<VisitHistoryItem[]> {
     const filters: Record<HistoryFilter, string> = {
@@ -271,6 +361,10 @@ export class InteractionsService implements OnModuleInit {
       owner: 'NOT i.handled_by_ai',
       recognized:
         'EXISTS (SELECT 1 FROM recognitions r WHERE r.interaction_id = i.id AND r.recognized)',
+      unrecognized:
+        'EXISTS (SELECT 1 FROM recognitions r WHERE r.interaction_id = i.id AND NOT r.recognized)',
+      door_opened:
+        'EXISTS (SELECT 1 FROM accesses x WHERE x.interaction_id = i.id AND x.access_granted)',
       missed: `EXISTS (SELECT 1 FROM notifications n WHERE n.interaction_id = i.id)
                AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.interaction_id = i.id AND n.response = 'open')`,
     };
@@ -282,8 +376,11 @@ export class InteractionsService implements OnModuleInit {
       device_name: string;
       transcript: string | null;
       consult_id: string | null;
-      recognition: VisitHistoryItem['recognition'] & { confidence: string | number | null };
+      recognition: VisitHistoryItem['recognition'] & {
+        confidence: string | number | null;
+      };
       notifications: VisitHistoryItem['notifications'] | null;
+      door_opened: boolean;
       ai_responses: number;
       errors: number;
     }>(
@@ -297,18 +394,25 @@ export class InteractionsService implements OnModuleInit {
                                                  'respondedAt', n.responded_at) ORDER BY n.id)
                  FROM notifications n JOIN people p ON p.id = n.person_id
                 WHERE n.interaction_id = i.id) AS notifications,
+              EXISTS (SELECT 1 FROM accesses x
+                       WHERE x.interaction_id = i.id AND x.access_granted) AS door_opened,
               (SELECT COUNT(*) FROM ai_responses a WHERE a.interaction_id = i.id)::int AS ai_responses,
               (SELECT COUNT(*) FROM pipeline_errors e WHERE e.interaction_id = i.id)::int AS errors
          FROM interactions i
          JOIN sensors s ON s.id = i.sensor_id
          JOIN devices d ON d.id = s.device_id
         WHERE (CAST(:before AS INTEGER) IS NULL OR i.id < :before)
+          AND (CAST(:since AS TIMESTAMPTZ) IS NULL OR i.occurred_at >= :since)
           AND ${filters[options.filter]}
         ORDER BY i.id DESC
         LIMIT :limit`,
       {
         type: QueryTypes.SELECT,
-        replacements: { before: options.before ?? null, limit: options.limit },
+        replacements: {
+          before: options.before ?? null,
+          since: options.since ?? null,
+          limit: options.limit,
+        },
       },
     );
     return rows.map((row) => ({
@@ -323,10 +427,14 @@ export class InteractionsService implements OnModuleInit {
         ? {
             recognized: row.recognition.recognized,
             personName: row.recognition.personName,
-            confidence: row.recognition.confidence === null ? null : Number(row.recognition.confidence),
+            confidence:
+              row.recognition.confidence === null
+                ? null
+                : Number(row.recognition.confidence),
           }
         : null,
       notifications: row.notifications ?? [],
+      doorOpened: row.door_opened,
       aiResponses: row.ai_responses,
       errors: row.errors,
     }));
@@ -340,6 +448,9 @@ export class InteractionsService implements OnModuleInit {
       case 'transcript': {
         const who = event.role === 'visitor' ? 'Visitante' : 'Jarvis';
         visit.lines.push(`${who}: ${event.text}`);
+        if (event.role === 'doorbell') {
+          this.demoApi.aiResponse(visit.interactionId, event.text);
+        }
         if (event.role === 'doorbell' && visit.speakerId !== null) {
           await this.aiResponseModel.create({
             interactionId: visit.interactionId,
@@ -415,7 +526,10 @@ export class InteractionsService implements OnModuleInit {
     );
   }
 
-  private async safely(label: string, task: () => Promise<unknown>): Promise<void> {
+  private async safely(
+    label: string,
+    task: () => Promise<unknown>,
+  ): Promise<void> {
     try {
       await task();
     } catch (error) {

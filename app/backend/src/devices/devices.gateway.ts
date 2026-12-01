@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { Logger, OnModuleInit } from '@nestjs/common';
 import {
   OnGatewayConnection,
   OnGatewayDisconnect,
@@ -21,6 +21,9 @@ import { InteractionsService } from '../home/interactions.service';
 import { LiveSessionService } from './live-session.service';
 import { AttentionService } from '../home/attention.service';
 import { ConsultService } from '../consult/consult.service';
+import { DoorService } from '../door/door.service';
+import { HomeService } from '../home/home.service';
+import { LightService } from './light.service';
 
 let connectionCounter = 0;
 
@@ -32,11 +35,18 @@ let connectionCounter = 0;
  */
 @WebSocketGateway({ path: '/devices' })
 export class DevicesGateway
-  implements OnGatewayConnection, OnGatewayDisconnect
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit
 {
   private readonly logger = new Logger(DevicesGateway.name);
   private readonly bridgeKeys = new Map<WebSocket, string>();
   private readonly deviceIds = new Map<WebSocket, number>();
+  /** Conexiones del detector de puerta (`door_contact` en `capabilities`). */
+  private readonly doorClients = new Set<WebSocket>();
+  /** Conexiones de detectores de luz (para soltarlas al desconectar). */
+  private readonly lightSenders = new Map<
+    WebSocket,
+    (on: boolean) => boolean
+  >();
 
   constructor(
     private readonly devicesService: DevicesService,
@@ -46,7 +56,22 @@ export class DevicesGateway
     private readonly live: LiveSessionService,
     private readonly attention: AttentionService,
     private readonly consultService: ConsultService,
+    private readonly door: DoorService,
+    private readonly homeService: HomeService,
+    private readonly light: LightService,
   ) {}
+
+  onModuleInit(): void {
+    // La puerta no confirmó el cierre: queda en el historial como error.
+    this.door.addAlertListener((alert) => {
+      void this.interactions.recordError(
+        alert.deviceId,
+        null,
+        'door_not_closed',
+        `La puerta no confirmó el cierre (abierta desde ${alert.openSince})`,
+      );
+    });
+  }
 
   /**
    * Autentica el dispositivo y espera el `hello` inicial.
@@ -68,6 +93,13 @@ export class DevicesGateway
     }
 
     const bridgeKey = `dev-${device.id}-${++connectionCounter}`;
+    const previous = this.registry.get(device.id);
+    if (previous && previous.socket.readyState === previous.socket.OPEN) {
+      this.logger.warn(
+        `Device ${device.id} (${device.name}) connected again while it was still online: ` +
+          'the old connection is dropped (two boards with the same token?)',
+      );
+    }
     this.bridgeKeys.set(client, bridgeKey);
     this.deviceIds.set(client, device.id);
     this.registry.register(device.id, client, bridgeKey);
@@ -97,6 +129,18 @@ export class DevicesGateway
     }
 
     this.registry.unregister(client);
+    if (deviceId !== undefined && bridgeKey) {
+      this.door.detach(deviceId, bridgeKey);
+    }
+    this.doorClients.delete(client);
+    if (bridgeKey) {
+      this.light.callEnded(bridgeKey);
+    }
+    const lightSender = this.lightSenders.get(client);
+    if (deviceId !== undefined && lightSender) {
+      this.light.detach(deviceId, lightSender);
+    }
+    this.lightSenders.delete(client);
     this.bridgeKeys.delete(client);
     this.deviceIds.delete(client);
 
@@ -189,13 +233,44 @@ export class DevicesGateway
         serverTime: new Date().toISOString(),
       });
       this.send(client, { type: 'display.set', state: 'idle' });
+      // Solo el detector de puerta (servo + sensor magnético, `door_contact`)
+      // recibe órdenes de abrir/cerrar; el timbre y la cámara no.
+      if (
+        message.capabilities?.includes('door_contact') &&
+        !this.doorClients.has(client)
+      ) {
+        this.doorClients.add(client);
+        this.door.attach(
+          deviceId,
+          bridgeKey,
+          (command) => this.send(client, command),
+          true,
+        );
+      }
+      if (
+        message.capabilities?.includes('light') &&
+        !this.lightSenders.has(client)
+      ) {
+        const sender = (on: boolean) =>
+          this.send(client, { type: 'light.set', on });
+        this.lightSenders.set(client, sender);
+        this.light.attach(deviceId, sender);
+      }
       return;
     }
 
     if (message.type === 'session.request') {
       // Un visitante que toca tiene prioridad sobre la vista en vivo del dueño.
       this.live.endByDevice(deviceId, 'Alguien tocó el timbre');
-      await this.beginSession(client, message.reason, message.voice, undefined);
+      await this.beginSession(
+        client,
+        message.reason,
+        message.voice,
+        undefined,
+        typeof message.id_interaccion === 'number'
+          ? message.id_interaccion
+          : undefined,
+      );
       return;
     }
 
@@ -213,8 +288,44 @@ export class DevicesGateway
       return;
     }
 
+    if (message.type === 'door.state') {
+      if (message.state === 'open' || message.state === 'closed') {
+        this.door.report(deviceId, message.state, 'servo');
+      }
+      return;
+    }
+
     if (message.type === 'telemetry') {
-      // Stub: aceptamos telemetría para no romper el protocolo futuro.
+      if (message.sensor === 'door_contact') {
+        const value = message.value ? 1 : 0;
+        this.door.report(deviceId, value ? 'open' : 'closed', 'contact');
+        // El firmware solo manda al cambiar (y tras `hello`): cada una se guarda.
+        await this.homeService
+          .recordReading(deviceId, 'door_contact', value, message.unit)
+          .catch((error: unknown) => {
+            const reason =
+              error instanceof Error ? error.message : String(error);
+            this.logger.warn(
+              `door_contact reading not saved (${deviceId}): ${reason}`,
+            );
+          });
+        return;
+      }
+      if (message.sensor === 'light_level') {
+        // Solo interesa durante una llamada (es cuando la luz puede prender).
+        if (this.light.isOn() && Number.isFinite(message.value)) {
+          await this.homeService
+            .recordReading(deviceId, 'light_level', message.value, message.unit)
+            .catch((error: unknown) => {
+              const reason =
+                error instanceof Error ? error.message : String(error);
+              this.logger.warn(
+                `light_level reading not saved (${deviceId}): ${reason}`,
+              );
+            });
+        }
+        return;
+      }
       this.logger.debug(
         `Telemetry from device ${deviceId}: ${message.sensor}=${message.value}`,
       );
@@ -226,6 +337,7 @@ export class DevicesGateway
     reason: DeviceSessionReason,
     voice?: string,
     inboundPrompt?: string,
+    apiInteractionId?: number,
   ): Promise<void> {
     const bridgeKey = this.bridgeKeys.get(client);
     const deviceId = this.deviceIds.get(client);
@@ -251,7 +363,15 @@ export class DevicesGateway
           ? 'sonó primero'
           : undefined;
     // Cada sesión del dispositivo queda en el historial de visitas.
-    await this.interactions.startVisit(bridgeKey, deviceId, reason, note);
+    await this.interactions.startVisit(
+      bridgeKey,
+      deviceId,
+      reason,
+      note,
+      apiInteractionId,
+    );
+    // Si está oscuro, la luz de la cámara prende mientras dure la llamada.
+    this.light.callStarted(bridgeKey);
 
     try {
       await this.realtimeBridge.start(
@@ -269,12 +389,18 @@ export class DevicesGateway
             this.send(client, { type: 'session.ready', reason });
           },
           onSessionEnd: (endReason) => {
+            this.light.callEnded(bridgeKey);
             this.send(client, { type: 'session.end', reason: endReason });
             void this.devicesService.markStatus(deviceId, 'idle');
             void this.interactions.endVisit(bridgeKey);
           },
           onError: (message) => {
-            void this.interactions.recordError(deviceId, bridgeKey, 'realtime', message);
+            void this.interactions.recordError(
+              deviceId,
+              bridgeKey,
+              'realtime',
+              message,
+            );
             this.send(client, { type: 'error', message });
             this.send(client, { type: 'display.set', state: 'error' });
           },
@@ -293,7 +419,13 @@ export class DevicesGateway
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Failed to start session';
-      await this.interactions.recordError(deviceId, bridgeKey, 'session_start', message);
+      this.light.callEnded(bridgeKey);
+      await this.interactions.recordError(
+        deviceId,
+        bridgeKey,
+        'session_start',
+        message,
+      );
       await this.interactions.endVisit(bridgeKey);
       this.send(client, { type: 'error', message });
       this.send(client, { type: 'display.set', state: 'error' });
@@ -311,7 +443,8 @@ export class DevicesGateway
     }
     const settings = await this.attention.get();
     return {
-      ringFirst: settings.mode === 'ring_first' && this.consultService.hasViewers(),
+      ringFirst:
+        settings.mode === 'ring_first' && this.consultService.hasViewers(),
       ringMs: settings.ringSeconds * 1000,
       ownerAvailable: settings.mode !== 'ai_only',
     };
@@ -330,9 +463,11 @@ export class DevicesGateway
     }
   }
 
-  private send(client: WebSocket, message: ServerToDeviceMessage): void {
-    if (client.readyState === client.OPEN) {
-      client.send(JSON.stringify(message));
+  private send(client: WebSocket, message: ServerToDeviceMessage): boolean {
+    if (client.readyState !== client.OPEN) {
+      return false;
     }
+    client.send(JSON.stringify(message));
+    return true;
   }
 }

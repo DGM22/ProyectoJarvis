@@ -3,13 +3,11 @@ import { Alert } from '@/components/Alert';
 import { VoiceCallButton, type CallState } from '@/components/VoiceCallButton';
 import { DoorLive } from '@/components/DoorLive';
 import { DoorStatusCard } from '@/components/DoorStatusCard';
-import { ActivityFeed } from '@/components/ActivityFeed';
 import { VisitCard } from '@/components/VisitCard';
 import { useHomeStatus } from '@/hooks/useHomeStatus';
 import { useVisitHistory } from '@/hooks/useVisitHistory';
 import { WakeWordIndicator } from '@/components/WakeWordIndicator';
 import { useCurrentUser } from '@/providers/AuthProvider';
-import { DoorbellInlineSlot, useDoorbellSlot } from '@/providers/DoorbellSlotProvider';
 import { useVoiceSession } from '@/providers/VoiceSessionProvider';
 import type { SessionTurn, VoiceChatStatus } from '@/types/realtime';
 
@@ -64,33 +62,32 @@ export function HomePage() {
     callMode,
     isActive,
   } = useVoiceSession();
-  const { inlineCall } = useDoorbellSlot();
   const recentVisits = useVisitHistory('all', 3);
   const homeStatus = useHomeStatus();
   const user = useCurrentUser();
   const callState = toCallState(status);
-  // La llamada del timbre se muestra en su propio bloque (el hueco), no aquí.
-  const doorbellCall = inlineCall || (isActive && callMode === 'security');
+  // La llamada del timbre vive en su propia pantalla (/call o la burbuja).
+  const doorbellCall = isActive && callMode === 'security';
 
   return (
-    <div className="flex flex-col items-center gap-7">
-      {/* Escritorio: aquí aparece el timbre sonando y la llamada con la cámara. */}
-      <DoorbellInlineSlot className="w-full empty:hidden" />
+    <div className="flex flex-col items-center gap-5 md:gap-7">
+      <header className="w-full">
+        <h1 className="m-0 text-[28px] font-semibold leading-tight text-text-hi md:text-display">
+          Hola{user ? `, ${user.name.split(' ')[0]}` : ''}
+        </h1>
+        <p className="mt-1 text-sm text-text-mid md:mt-2 md:text-body">
+          Así está la puerta ahora mismo.
+        </p>
+      </header>
 
+      <DoorStatusCard status={homeStatus} />
+
+      {/* Con una llamada del timbre en curso se regresa a ella desde la burbuja. */}
       {!doorbellCall && (
         <>
-          <header className="w-full">
-            <h1 className="m-0 text-display text-text-hi">
-              Hola{user ? `, ${user.name.split(' ')[0]}` : ''}
-            </h1>
-            <p className="mt-2 text-body text-text-mid">Así está la puerta ahora mismo.</p>
-          </header>
+          <DoorLive devices={homeStatus.devices} />
 
-          <DoorStatusCard status={homeStatus} />
-
-          <DoorLive />
-
-          <section className="flex w-full flex-col items-center gap-5 rounded-2xl border border-border bg-surface px-4 py-6">
+          <section className="flex w-full flex-col items-center gap-5 rounded-2xl border border-border bg-surface px-4 py-5 md:py-6">
             <div className="text-center">
               <h2 className="m-0 text-title text-text-hi">Habla con Jarvis</h2>
               <p className="mt-1.5 text-sm text-text-mid">
@@ -144,8 +141,8 @@ export function HomePage() {
         </>
       )}
 
-      <section className="w-full space-y-2.5 pt-4">
-        <div className="mb-4 flex items-baseline justify-between">
+      <section className="w-full space-y-2.5 pt-2 md:pt-4">
+        <div className="mb-3 flex items-baseline justify-between md:mb-4">
           <h2 className="text-title text-text-hi">Últimas visitas</h2>
           <Link to="/visits" className="text-sm text-accent-400 hover:underline">
             Ver todas
@@ -158,11 +155,6 @@ export function HomePage() {
         ) : (
           recentVisits.items.map((visit) => <VisitCard key={visit.id} visit={visit} />)
         )}
-      </section>
-
-      <section className="w-full pt-4">
-        <h2 className="mb-4 text-title text-text-hi">Actividad reciente</h2>
-        <ActivityFeed />
       </section>
     </div>
   );

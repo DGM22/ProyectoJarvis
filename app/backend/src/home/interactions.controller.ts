@@ -7,7 +7,15 @@ import {
   type VisitSummary,
 } from './interactions.service';
 
-const FILTERS: readonly HistoryFilter[] = ['all', 'ai', 'owner', 'recognized', 'missed'];
+const FILTERS: readonly HistoryFilter[] = [
+  'all',
+  'ai',
+  'owner',
+  'recognized',
+  'unrecognized',
+  'missed',
+  'door_opened',
+];
 
 /** Historial de visitas a la puerta (requiere sesión, como todo). */
 @Controller('interactions')

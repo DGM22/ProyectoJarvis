@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "frontend-mock",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["VITE_API_BASE_URL=http://localhost:3999", "pnpm", "--dir", "app/frontend", "exec", "vite", "--port", "5199", "--strictPort"],
+      "port": 5199
+    },
+    {
+      "name": "mock-api",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["/private/tmp/claude-501/-Users-danielgarza--claude-spares-spare-lYYHEN/11141811-c8c1-4ea4-81c2-3fa6df68e322/scratchpad/mock-api.mjs"],
+      "port": 3999
+    }
+  ]
+}

@@ -38,8 +38,7 @@ services:
     container_name: jarvis-backend-migrate
     working_dir: /repo/app/backend
     # Migraciones + seeds seguros en cada arranque (dueño por defecto y usuario
-    # de prueba del .env). No corre el seed de la base de conocimiento: ese
-    # llama a OpenAI para generar embeddings.
+    # de prueba del .env).
     command:
       - sh
       - -c
@@ -69,14 +68,17 @@ services:
       # Dentro de Docker los servicios se ven por nombre, no por localhost.
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      REDIS_URL: redis://redis:6379
       WAKEWORD_SERVICE_URL: ws://wakeword:8765
+      FACEID_SERVICE_URL: http://faceid:8766
       BACKEND_PORT: 3000
       FRONTEND_ORIGIN: https://jarvis.gms-app.com
+      # API Flask de la demo corriendo en la Mac (puerto 8001): cada visita se
+      # copia a su MySQL. Pon DEMO_API_URL= (vacío) en .env para apagarlo.
+      DEMO_API_URL: ${DEMO_API_URL-http://host.docker.internal:8001}
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
       backend-migrate:
         condition: service_completed_successfully
@@ -146,17 +148,22 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:7-alpine
-    container_name: jarvis-redis
+  faceid:
+    build: ./app/faceid
+    container_name: jarvis-faceid
     restart: unless-stopped
     ports:
-      - '${REDIS_PORT:-6379}:6379'
+      # Solo en 127.0.0.1: NestJS en el host llega a http://localhost:8766, pero
+      # el servicio no queda expuesto a la red. En Docker se usa http://faceid:8766.
+      - '127.0.0.1:${FACEID_PORT:-8766}:8766'
+    environment:
+      FACEID_TOKEN: ${FACEID_TOKEN:-}
+      FACEID_DETECT_SCORE: ${FACEID_DETECT_SCORE:-0.8}
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
-      interval: 5s
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8766/healthz']
+      interval: 10s
       timeout: 5s
-      retries: 10
+      retries: 5
 
 volumes:
   jarvis_pgdata:

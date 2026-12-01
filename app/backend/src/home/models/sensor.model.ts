@@ -10,7 +10,13 @@ import {
 import { Device } from '../../devices/models/device.model';
 
 /** Nombres de sensor que el backend conoce (cada dispositivo de puerta los trae). */
-export const SENSOR_NAMES = ['doorbell_button', 'camera', 'microphone', 'door_contact'] as const;
+export const SENSOR_NAMES = [
+  'doorbell_button',
+  'camera',
+  'microphone',
+  'door_contact',
+  'light_level',
+] as const;
 export type SensorName = (typeof SENSOR_NAMES)[number];
 
 /** Entrada física de un dispositivo: botón, cámara, mic o el contacto magnético. */

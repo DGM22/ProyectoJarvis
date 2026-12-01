@@ -7,8 +7,9 @@ export interface RealtimeFunctionTool {
 }
 
 /**
- * Persona de la sesión de voz: `assistant` (Jarvis en la casa), `doorbell`
- * (visitante en el timbre) o `security` (dueño atendiendo una consulta).
+ * Cara del agente de seguridad en la sesión de voz: `doorbell` (visitante en
+ * el timbre), `assistant` (alguien de la casa en la app, conversación libre)
+ * o `security` (alguien de la casa atendiendo una consulta del timbre).
  */
 export type SessionMode = 'assistant' | 'doorbell' | 'security';
 
@@ -20,18 +21,13 @@ export interface ToolExecutionContext {
   mode: SessionMode;
   /** Consulta del timbre asociada a una llamada web en modo `security`. */
   consultId?: string;
-  /**
-   * Solo en el timbre físico: manda al ESP32 mover el servo de la puerta.
-   * Devuelve `false` si el dispositivo ya no está en la llamada.
-   */
-  openDoor?: (holdMs: number) => boolean;
 }
 
 /**
- * Contrato de una capacidad que Jarvis puede ejecutar por voz.
+ * Contrato de una capacidad de seguridad que Jarvis puede ejecutar por voz.
  *
- * Cada skill agrupa las herramientas de un dominio (casa, conocimiento,
- * timbre) y sabe resolverlas por nombre.
+ * Cada skill agrupa las herramientas de un dominio (reconocimiento facial,
+ * puerta, llamadas del timbre, estado e historial) y las resuelve por nombre.
  */
 export interface Skill {
   readonly name: string;

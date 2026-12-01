@@ -2,10 +2,10 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { ActivityLogService } from '../activity-log/activity-log.service';
 import { isToolAllowedInMode } from './session-tools';
 import type {
   RealtimeFunctionTool,
@@ -16,20 +16,19 @@ import type {
 import { SKILLS } from './skill.interface';
 
 /**
- * Punto único de acceso a las skills disponibles.
+ * Punto único de acceso a las skills de seguridad.
  *
- * Publica las herramientas hacia la sesión Realtime, las despacha por nombre y
- * registra cada ejecución en el historial de actividad.
+ * Publica las herramientas hacia la sesión Realtime según el modo y las
+ * despacha por nombre. Lo que pasa en la puerta queda en el historial de
+ * visitas (interactions); aquí solo se loguea cada ejecución.
  */
 @Injectable()
 export class SkillsRegistryService {
+  private readonly logger = new Logger(SkillsRegistryService.name);
   private readonly skills: Skill[];
   private readonly toolToSkill = new Map<string, Skill>();
 
-  constructor(
-    @Inject(SKILLS) skills: Skill[],
-    private readonly activityLogService: ActivityLogService,
-  ) {
+  constructor(@Inject(SKILLS) skills: Skill[]) {
     this.skills = skills;
 
     // Índice inverso construido una sola vez para resolver herramientas en O(1).
@@ -45,7 +44,7 @@ export class SkillsRegistryService {
     return this.skills.flatMap((skill) => skill.getTools());
   }
 
-  /** Tools publicadas a una sesión según su persona. */
+  /** Tools publicadas a una sesión según su modo. */
   getToolsForMode(mode: SessionMode): RealtimeFunctionTool[] {
     return this.getAllTools().filter((tool) =>
       isToolAllowedInMode(tool.name, mode),
@@ -53,7 +52,7 @@ export class SkillsRegistryService {
   }
 
   /**
-   * Ejecuta una herramienta y deja constancia del resultado.
+   * Ejecuta una herramienta.
    *
    * @param toolName Nombre de la herramienta pedida por el modelo.
    * @param args Argumentos ya deserializados.
@@ -72,6 +71,7 @@ export class SkillsRegistryService {
       throw new NotFoundException(`Unknown tool: ${toolName}`);
     }
     if (context && !isToolAllowedInMode(toolName, context.mode)) {
+      this.logger.warn(`Blocked ${toolName} in ${context.mode} mode`);
       throw new ForbiddenException(
         `Tool ${toolName} is not allowed in ${context.mode} mode`,
       );
@@ -79,27 +79,14 @@ export class SkillsRegistryService {
 
     try {
       const result = await skill.execute(toolName, args, context);
-
-      void this.activityLogService.record({
-        skillName: skill.name,
-        toolName,
-        status: 'success',
-        args,
-        result,
-      });
-
+      this.logger.log(
+        `Tool ${skill.name}.${toolName} ok (${context?.mode ?? 'n/a'})`,
+      );
       return result;
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Tool execution failed';
-
-      void this.activityLogService.record({
-        skillName: skill.name,
-        toolName,
-        status: 'error',
-        args,
-        errorMessage: message,
-      });
+      this.logger.warn(`Tool ${skill.name}.${toolName} failed: ${message}`);
 
       if (error instanceof ServiceUnavailableException) {
         throw error;

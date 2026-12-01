@@ -1,6 +1,13 @@
 import { API_BASE_URL, apiFetch, parseJson } from './http';
 
-export type HistoryFilter = 'all' | 'ai' | 'owner' | 'recognized' | 'missed';
+export type HistoryFilter =
+  | 'all'
+  | 'ai'
+  | 'owner'
+  | 'recognized'
+  | 'unrecognized'
+  | 'missed'
+  | 'door_opened';
 
 export interface VisitHistoryItem {
   id: number;
@@ -16,6 +23,8 @@ export interface VisitHistoryItem {
     response: 'open' | 'ignore' | 'expired' | null;
     respondedAt: string | null;
   }>;
+  /** Se abrió la puerta durante la visita (rostro reconocido o desde la app). */
+  doorOpened: boolean;
   aiResponses: number;
   errors: number;
 }

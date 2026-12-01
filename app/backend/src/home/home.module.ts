@@ -3,9 +3,12 @@ import { SequelizeModule } from '@nestjs/sequelize';
 import { ConsultModule } from '../consult/consult.module';
 import { AttentionController } from './attention.controller';
 import { AttentionService } from './attention.service';
+import { DemoApiService } from './demo-api.service';
 import { HomeService } from './home.service';
 import { InteractionsController } from './interactions.controller';
 import { InteractionsService } from './interactions.service';
+import { VisitorRulesController } from './visitor-rules.controller';
+import { VisitorRulesService } from './visitor-rules.service';
 import { Access } from './models/access.model';
 import { AppSetting } from './models/app-setting.model';
 import { ActuatorActivation } from './models/actuator-activation.model';
@@ -35,8 +38,20 @@ const MODELS = [
 /** Sensores, actuadores y el historial de eventos de la puerta. */
 @Module({
   imports: [SequelizeModule.forFeature(MODELS), ConsultModule],
-  controllers: [InteractionsController, AttentionController],
-  providers: [HomeService, InteractionsService, AttentionService],
-  exports: [HomeService, InteractionsService, AttentionService, SequelizeModule],
+  controllers: [InteractionsController, AttentionController, VisitorRulesController],
+  providers: [
+    HomeService,
+    InteractionsService,
+    AttentionService,
+    VisitorRulesService,
+    DemoApiService,
+  ],
+  exports: [
+    HomeService,
+    InteractionsService,
+    AttentionService,
+    VisitorRulesService,
+    SequelizeModule,
+  ],
 })
 export class HomeModule {}

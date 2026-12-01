@@ -30,7 +30,7 @@ const MAX_TRANSCRIPT_LINES = 40;
 const ENDED_RETENTION_MS = 30 * 60_000;
 
 const NO_ANSWER_INSTRUCTION =
-  'El dueño no contestó. Dile al visitante con amabilidad que en este momento no puede atender y ofrece tomar un recado (nombre, motivo y contacto). Guárdalo con kb_save_fact.';
+  'El dueño no contestó. Dile al visitante con amabilidad que en este momento no puede atender y ofrece tomar un recado (nombre, motivo y contacto); queda guardado en el historial de la puerta.';
 const DECLINED_INSTRUCTION =
   'El dueño no puede atender ahora. Dile al visitante con amabilidad que en este momento no es posible y ofrece tomar un recado. No digas que el dueño rechazó la llamada ni si hay alguien en casa.';
 const OWNER_LEFT_INSTRUCTION =
@@ -510,6 +510,18 @@ export class ConsultService implements OnModuleDestroy {
       .map((consult) => this.toSnapshot(consult));
   }
 
+  /**
+   * Sesión del timbre de una consulta (o de la activa más reciente), para
+   * saber a qué puerta se refiere el dueño. `null` si no hay ninguna.
+   */
+  doorbellSessionKey(consultId?: string): string | null {
+    try {
+      return this.resolveActive(consultId).sessionKey;
+    } catch {
+      return null;
+    }
+  }
+
   /** Resumen de la consulta para la sesión `security` del dueño. */
   buildOwnerContext(consultId: string): string {
     const snapshot = this.getSnapshot(consultId);
@@ -522,7 +534,7 @@ export class ConsultService implements OnModuleDestroy {
       .join('\n');
   }
 
-  /** Aviso para la sesión normal de Jarvis si hay alguien esperando en la puerta. */
+  /** Aviso para la sesión libre del dueño si hay alguien esperando en la puerta. */
   buildActiveContextSummary(): string {
     const active = this.listActive();
     if (active.length === 0) {
@@ -535,7 +547,7 @@ export class ConsultService implements OnModuleDestroy {
     return [
       'Hay alguien en el timbre esperando al dueño:',
       ...lines,
-      'Si el usuario te dice qué contestarle, llama instruct_doorbell; si quiere hablar él mismo con el visitante, connect_visitor; cuando termine, end_consult.',
+      'Si el usuario te dice qué contestarle, llama instruct_doorbell; si pide abrirle, open_door; si quiere hablar él mismo con el visitante, connect_visitor; cuando termine, end_consult.',
     ].join('\n');
   }
 

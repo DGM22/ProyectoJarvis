@@ -19,13 +19,23 @@ export type DeviceToServerMessage =
       type: 'session.request';
       reason: DeviceSessionReason;
       voice?: string;
+      /** Interacción que el ESP32 ya creó en la API Flask al picar el botón. */
+      id_interaccion?: number;
     }
   | {
       type: 'session.end';
       reason?: string;
     }
   | {
-      /** Stub reservado para sensores futuros; el backend lo acepta sin persistir. */
+      /** Posición del servo de la puerta: se manda al cambiar y tras `hello`. */
+      type: 'door.state';
+      state: 'open' | 'closed';
+    }
+  | {
+      /**
+       * `door_contact` (1 = abierta, 0 = cerrada) alimenta el estado de la puerta;
+       * `light_level` (0 = oscuro, 1023 = mucha luz) es el fotoresistor.
+       */
       type: 'telemetry';
       sensor: string;
       value: number;
@@ -65,9 +75,18 @@ export type ServerToDeviceMessage =
       type: 'intercom.end';
     }
   | {
-      /** El dueño pasó la verificación facial: el servo abre y cierra la puerta. */
+      /** Acceso concedido: el servo abre `holdMs` ms y vuelve a cerrar. */
       type: 'door.open';
       holdMs: number;
+    }
+  | {
+      /** Cierra ya (asegurar la puerta); el firmware responde con `door.state`. */
+      type: 'door.close';
+    }
+  | {
+      /** Detector de luz: puede prender la luz (solo durante llamadas con Jarvis). */
+      type: 'light.set';
+      on: boolean;
     }
   | {
       type: 'error';
@@ -84,11 +103,12 @@ export function parseDeviceMessage(raw: string): DeviceToServerMessage | null {
   if (typeof parsed !== 'object' || parsed === null || !('type' in parsed)) {
     return null;
   }
-  const type = (parsed as { type: unknown }).type;
+  const type = parsed.type;
   if (
     type === 'hello' ||
     type === 'session.request' ||
     type === 'session.end' ||
+    type === 'door.state' ||
     type === 'telemetry'
   ) {
     return parsed as DeviceToServerMessage;

@@ -1,9 +1,8 @@
 import { Module } from '@nestjs/common';
-import { ActivityLogModule } from '../activity-log/activity-log.module';
-import { AgentsModule } from '../agents/agents.module';
+import { AlertsModule } from '../alerts/alerts.module';
 import { ConsultModule } from '../consult/consult.module';
+import { HomeModule } from '../home/home.module';
 import { HouseholdModule } from '../household/household.module';
-import { KnowledgeBaseModule } from '../knowledge-base/knowledge-base.module';
 import { SkillsModule } from '../skills/skills.module';
 import { RealtimeController } from './realtime.controller';
 import { RealtimeService } from './realtime.service';
@@ -15,11 +14,10 @@ import { RealtimeSidebandService } from './sideband/realtime-sideband.service';
 @Module({
   imports: [
     SkillsModule,
-    ActivityLogModule,
-    AgentsModule,
-    KnowledgeBaseModule,
     HouseholdModule,
     ConsultModule,
+    HomeModule,
+    AlertsModule,
   ],
   controllers: [RealtimeController],
   providers: [

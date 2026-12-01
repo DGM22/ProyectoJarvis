@@ -1,10 +1,14 @@
 /**
  * Prueba de la verificación facial sin el flujo de voz.
  *
- * Uso (desde app/backend, con AWS_REGION y credenciales en el .env de la raíz):
+ * Usa el mismo proveedor que el backend (FACE_PROVIDER del .env de la raíz):
+ * `local` (por defecto) llama al contenedor faceid en FACEID_SERVICE_URL;
+ * `rekognition` necesita AWS_REGION y credenciales.
+ *
+ * Uso (desde app/backend):
  *
  *   node scripts/face-compare-smoke.js referencia.jpg otra.jpg
- *     Compara dos fotos locales: valida credenciales/permisos de Rekognition.
+ *     Compara dos fotos locales: sirve para calibrar el umbral.
  *
  *   node scripts/face-compare-smoke.js referencia.jpg
  *     Toma un frame en vivo de la cámara de la puerta (WS /camera-view),
@@ -33,7 +37,9 @@ if (!referencePath) {
   );
   process.exit(1);
 }
-if (!process.env.AWS_REGION) {
+const provider =
+  process.env.FACE_PROVIDER === 'rekognition' ? 'rekognition' : 'local';
+if (provider === 'rekognition' && !process.env.AWS_REGION) {
   console.error('Falta AWS_REGION (y credenciales) en el .env');
   process.exit(1);
 }
@@ -81,6 +87,11 @@ async function main() {
     );
   }
 
+  if (provider === 'local') {
+    await compareLocal(reference, candidate);
+    return;
+  }
+
   const client = new RekognitionClient({ region: process.env.AWS_REGION });
   const output = await client.send(
     new CompareFacesCommand({
@@ -104,6 +115,36 @@ async function main() {
       `Resultado: ${best >= threshold ? 'match' : 'no_match'} — similitud ${best.toFixed(1)}% (umbral ${threshold}%)`,
     );
   }
+}
+
+/** Igual que LocalFaceComparer: POST multipart a faceid /compare. */
+async function compareLocal(reference, candidate) {
+  const base = (
+    process.env.FACEID_SERVICE_URL || 'http://localhost:8766'
+  ).replace(/\/+$/, '');
+  const form = new FormData();
+  form.set('reference', new Blob([reference]), 'reference.jpg');
+  form.set('candidate', new Blob([candidate]), 'candidate.jpg');
+  const token = process.env.FACEID_TOKEN;
+  const response = await fetch(`${base}/compare`, {
+    method: 'POST',
+    body: form,
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!response.ok) {
+    throw new Error(
+      `faceid respondió ${response.status}: ${await response.text()}`,
+    );
+  }
+  const body = await response.json();
+  const threshold = parseFloat(process.env.FACE_LOCAL_THRESHOLD || '50');
+  if (!body.faceFound) {
+    console.log(`Resultado: no_face (${body.reason}) en ${body.ms} ms`);
+    return;
+  }
+  console.log(
+    `Resultado: ${body.similarity >= threshold ? 'match' : 'no_match'} — similitud ${body.similarity} (umbral ${threshold}) en ${body.ms} ms`,
+  );
 }
 
 main().catch((error) => {

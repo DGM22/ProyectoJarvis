@@ -9,6 +9,7 @@
 #include "secrets.h"
 #include "voice.h"
 #include "door.h"
+#include "esp_system.h"
 
 /** Token del socket de voz; por defecto el mismo de la cámara. */
 #ifndef JARVIS_VOICE_TOKEN
@@ -405,6 +406,39 @@ static void uploadFrame()
     free(jpg_buf);
 }
 
+/** Tiempo que el comando de prueba `o` deja la puerta abierta. */
+static constexpr uint32_t SERIAL_TEST_HOLD_MS = 5000;
+
+/**
+ * Prueba del servo desde el monitor serial, sin backend ni cara:
+ *   o = abre (gira 90°, vuelve sola en 5 s)   c = cierra ya   h = ayuda
+ */
+static void pollSerialCommands()
+{
+    while (Serial.available() > 0) {
+        const int ch = Serial.read();
+        switch (ch) {
+        case 'o':
+        case 'O':
+            Serial.println("serial: abrir puerta");
+            doorOpen(SERIAL_TEST_HOLD_MS);
+            break;
+        case 'c':
+        case 'C':
+            Serial.println("serial: cerrar puerta");
+            doorClose();
+            break;
+        case 'h':
+        case 'H':
+        case '?':
+            Serial.println("comandos: o = abrir, c = cerrar, h = ayuda");
+            break;
+        default:
+            break; // ignora \r, \n y lo demás
+        }
+    }
+}
+
 void setup()
 {
     Serial.begin(115200);
@@ -416,6 +450,18 @@ void setup()
     delay(200);
     Serial.println();
     Serial.println("ESP32-S3 CAMERA → jarvis.gms-app.com");
+    {
+        // Si se reinició solo (p. ej. al mover el servo), aquí se ve por qué.
+        const esp_reset_reason_t r = esp_reset_reason();
+        const char *why = r == ESP_RST_POWERON ? "encendido"
+                        : r == ESP_RST_BROWNOUT ? "BROWNOUT (bajo voltaje: revisa la fuente del servo)"
+                        : r == ESP_RST_PANIC ? "PANIC (crash)"
+                        : r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT ? "watchdog"
+                        : r == ESP_RST_SW ? "reinicio por software"
+                        : r == ESP_RST_EXT ? "boton reset / pin EN"
+                        : "otro";
+        Serial.printf("reinicio: %s (%d)\n", why, (int)r);
+    }
 
     if (strcmp(JARVIS_DEVICE_TOKEN, "jdv_replace_me") == 0) {
         Serial.println("FALTA TOKEN: crea un dispositivo en Config y pégalo en secrets.h");
@@ -436,6 +482,7 @@ void setup()
     cameraReady = initCamera();
     audioReady = voiceBegin();
     doorBegin(DOOR_SERVO_PIN);
+    Serial.println("servo: escribe o (abrir) / c (cerrar) / h (ayuda)");
     startWifi();
 }
 
@@ -476,6 +523,7 @@ void loop()
     }
 
     pollButton();
+    pollSerialCommands();
     doorLoop();
 
     if (!wsConnected) {

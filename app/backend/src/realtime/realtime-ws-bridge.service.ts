@@ -6,14 +6,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import WebSocket from 'ws';
-import { DOORBELL_SPEAK_FIRST_INSTRUCTIONS } from '../agents/doorbell-agent.constants';
+import { AlertsService } from '../alerts/alerts.service';
+import { detectThreat } from '../alerts/threat-detector';
 import { ConsultService } from '../consult/consult.service';
+import { END_CALL_TOOL } from '../skills/call/call.skill';
 import { SkillsRegistryService } from '../skills/skills-registry.service';
 import { base64ToPcm, PcmStreamResampler, pcmToBase64 } from './pcm-resample';
 import {
   RealtimeSessionConfigService,
   type SessionMode,
 } from './realtime-session-config.service';
+import { DOORBELL_SPEAK_FIRST_INSTRUCTIONS } from './security-prompts';
 
 /** Callbacks hacia el gateway del dispositivo ESP32. */
 export interface DeviceBridgeCallbacks {
@@ -22,14 +25,12 @@ export interface DeviceBridgeCallbacks {
   onSessionReady: () => void;
   onSessionEnd: (reason: string) => void;
   onError: (message: string) => void;
-  /** Mensajes de control extra hacia el ESP32 (modo interfón, abrir puerta). */
+  /** Mensajes de control extra hacia el ESP32 (modo interfón). */
   onControl?: (message: DeviceControlMessage) => void;
 }
 
 export type DeviceControlMessage =
-  | { type: 'intercom.start' }
-  | { type: 'intercom.end' }
-  | { type: 'door.open'; holdMs: number };
+  { type: 'intercom.start' } | { type: 'intercom.end' };
 
 export type DeviceDisplayState =
   'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
@@ -67,6 +68,8 @@ interface BridgeState {
   ready: boolean;
   closed: boolean;
   mode: SessionMode;
+  /** Botón del timbre: el primer turno usa el saludo fijo del timbre. */
+  greetAsDoorbell: boolean;
   /** OpenAI rechaza `response.create` mientras otra respuesta sigue viva. */
   responseActive: boolean;
   queuedResponse: Record<string, unknown> | null;
@@ -90,6 +93,15 @@ interface BridgeState {
   greetingDone: boolean;
   /** Modo Ring activo: suena en la app antes de que hable la IA. */
   ringFirst: { ringMs: number } | null;
+  /** Jarvis ya reportó una amenaza en esta visita (`report_threat`). */
+  threatReported: boolean;
+  /** `end_call`: colgar cuando termine la despedida. */
+  hangup: { requestedAt: number; timer: NodeJS.Timeout | null } | null;
+  /**
+   * Hasta cuándo sigue sonando en la bocina el audio ya enviado (el ESP32
+   * recibe la voz más rápido que el tiempo real y la reproduce después).
+   */
+  deviceAudioEndsAt: number;
   timing: {
     startedAt: number;
     greeted: boolean;
@@ -124,6 +136,20 @@ function peakDbfs(pcm: Buffer): number {
   return peak === 0 ? -120 : 20 * Math.log10(peak / 32768);
 }
 
+/** PCM16 mono 16 kHz: bytes por milisegundo de audio. */
+const DEVICE_BYTES_PER_MS = (DEVICE_PCM_RATE * 2) / 1000;
+/** Colchón que junta el ESP32 antes de sonar (ver firmware `prebufferBytes`). */
+const DEVICE_PREBUFFER_MS = 400;
+/** Margen tras la última palabra antes de colgar (vaciado del DMA + fade). */
+const HANGUP_TAIL_MS = 700;
+/** Si la despedida nunca llega (error de OpenAI), se cuelga igual. */
+const HANGUP_MAX_WAIT_MS = 10_000;
+
+/** Nota para la IA cuando el servidor detectó la amenaza antes que ella. */
+const KEYWORD_THREAT_NOTE =
+  'ALERTA DEL SISTEMA: el visitante acaba de amenazar. La alerta con foto ya se envió a la casa y la puerta queda asegurada. ' +
+  'Contesta firme y corto: no lo vas a dejar entrar, si sigue así llamas a la policía y su imagen ya quedó grabada. No negocies ni llames al dueño.';
+
 /** Si la frase de cambio no termina (error de OpenAI), el interfón abre igual. */
 const INTERCOM_HANDOFF_MAX_MS = 8000;
 
@@ -145,6 +171,7 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
     private readonly sessionConfigService: RealtimeSessionConfigService,
     private readonly skillsRegistry: SkillsRegistryService,
     private readonly consultService: ConsultService,
+    private readonly alerts: AlertsService,
   ) {}
 
   /** Indica si ya hay una sesión Realtime abierta para el dispositivo. */
@@ -181,8 +208,9 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
     const startedAt = Date.now();
 
     const voice = this.sessionConfigService.resolveVoice(options.voice);
-    const mode: SessionMode =
-      options.reason === 'button' ? 'doorbell' : 'assistant';
+    // Quien habla en el ESP32 está afuera y nadie lo ha autenticado: toda
+    // sesión del dispositivo usa solo las tools del timbre, sea cual sea la causa.
+    const mode: SessionMode = 'doorbell';
     this.logger.log(
       `Starting ${mode} session for ${deviceKey} reason=${options.reason}`,
     );
@@ -190,10 +218,10 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
     const extraInstructions =
       options.reason === 'inbound'
         ? [
-            'This session was started by an inbound call to the physical Jarvis device.',
+            'Esta sesión la abrió alguien de la casa desde la app para hablar con quien esté en la puerta.',
             options.inboundPrompt?.trim() ||
-              'The user called you from the Jarvis web app. Greet them briefly and ask how you can help.',
-            'Speak first after the session is ready; do not wait for the user to speak before greeting.',
+              'Saluda brevemente a quien esté en la puerta y pregunta a qué viene.',
+            'Habla primero en cuanto la sesión esté lista; no esperes a que te hablen.',
           ].join(' ')
         : options.reason === 'button'
           ? 'Alguien acaba de pulsar el botón físico del timbre. Habla primero.'
@@ -235,6 +263,7 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       ready: false,
       closed: false,
       mode,
+      greetAsDoorbell: options.reason === 'button',
       responseActive: false,
       queuedResponse: null,
       paused: false,
@@ -248,6 +277,9 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       ringFirst: options.attention?.ringFirst
         ? { ringMs: options.attention.ringMs }
         : null,
+      threatReported: false,
+      hangup: null,
+      deviceAudioEndsAt: 0,
       timing: {
         startedAt,
         greeted: false,
@@ -258,7 +290,10 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       },
     };
     this.bridges.set(deviceKey, bridge);
-    bridge.diagTimer = setInterval(() => this.logAudioDiag(deviceKey), AUDIO_DIAG_MS);
+    bridge.diagTimer = setInterval(
+      () => this.logAudioDiag(deviceKey),
+      AUDIO_DIAG_MS,
+    );
 
     if (mode === 'doorbell') {
       this.consultService.registerDoorbell(deviceKey, {
@@ -332,6 +367,7 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
     // En espera del dueño el mic de la puerta queda en mute hasta que llegue
     // su instrucción: si no, el ruido/visitante se mezcla con la consulta.
     if (
+      bridge.hangup ||
       bridge.intercomPending ||
       bridge.speaking ||
       bridge.paused ||
@@ -546,7 +582,9 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       : '';
     this.logger.log(
       `[latencia] ${deviceKey} ${timing.turnLabel} → ${created}primer audio +${now - timing.speechStoppedAt} ms` +
-        (timing.turnLabel.startsWith('turno') ? ' (más ~450 ms de silencio que espera el VAD)' : ''),
+        (timing.turnLabel.startsWith('turno')
+          ? ' (más ~450 ms de silencio que espera el VAD)'
+          : ''),
     );
     timing.speechStoppedAt = null;
   }
@@ -576,6 +614,10 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
     if (bridge.intercomFallback) {
       clearTimeout(bridge.intercomFallback);
       bridge.intercomFallback = null;
+    }
+    if (bridge.hangup?.timer) {
+      clearTimeout(bridge.hangup.timer);
+      bridge.hangup.timer = null;
     }
     try {
       if (bridge.openaiWs.readyState === WebSocket.OPEN) {
@@ -639,7 +681,7 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       bridge.callbacks.onDisplay('listening');
       this.requestResponse(bridge, {
         type: 'response.create',
-        ...(bridge.mode === 'doorbell'
+        ...(bridge.greetAsDoorbell
           ? {
               response: {
                 instructions: DOORBELL_SPEAK_FIRST_INSTRUCTIONS,
@@ -736,6 +778,7 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       }
       const pcm24k = base64ToPcm(delta);
       const pcm16k = bridge.downsampler.process(pcm24k);
+      this.trackDeviceAudio(bridge, pcm16k.length);
       bridge.callbacks.onAudioOut(pcm16k);
       return;
     }
@@ -760,8 +803,19 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
         this.send(bridge.openaiWs, { type: 'input_audio_buffer.clear' });
       }
       // Tools viven en response.done (mismo patrón que el sideband WebRTC).
-      const calledTools = await this.handleFunctionCalls(deviceKey, bridge, event);
+      const calledTools = await this.handleFunctionCalls(
+        deviceKey,
+        bridge,
+        event,
+      );
       if (calledTools) {
+        return;
+      }
+
+      // `end_call` y ya se despidió: colgar cuando termine de sonar.
+      if (bridge.hangup) {
+        bridge.queuedResponse = null;
+        this.scheduleHangup(deviceKey, bridge);
         return;
       }
 
@@ -803,12 +857,21 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       return;
     }
     if (type === 'conversation.item.input_audio_transcription.completed') {
-      this.consultService.appendTranscript(deviceKey, 'visitor', event.transcript);
+      this.consultService.appendTranscript(
+        deviceKey,
+        'visitor',
+        event.transcript,
+      );
+      this.checkThreat(deviceKey, event.transcript);
     } else if (
       type === 'response.output_audio_transcript.done' ||
       type === 'response.audio_transcript.done'
     ) {
-      this.consultService.appendTranscript(deviceKey, 'doorbell', event.transcript);
+      this.consultService.appendTranscript(
+        deviceKey,
+        'doorbell',
+        event.transcript,
+      );
     }
   }
 
@@ -841,24 +904,18 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
         args = {};
       }
 
-      const openDoor = (holdMs: number): boolean => {
-        if (bridge.closed || !bridge.callbacks.onControl) {
-          return false;
-        }
-        bridge.callbacks.onControl({ type: 'door.open', holdMs });
-        this.logger.log(`Doorbell ${deviceKey} door open (${holdMs} ms)`);
-        return true;
-      };
-
       let toolOutput: unknown;
       const toolStartedAt = Date.now();
       try {
-        toolOutput = await this.skillsRegistry.execute(functionCall.name, args, {
-          channel: 'device',
-          sessionKey: deviceKey,
-          mode: bridge.mode,
-          openDoor,
-        });
+        toolOutput = await this.skillsRegistry.execute(
+          functionCall.name,
+          args,
+          {
+            channel: 'device',
+            sessionKey: deviceKey,
+            mode: bridge.mode,
+          },
+        );
       } catch (error) {
         toolOutput = {
           error:
@@ -869,6 +926,23 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       this.logger.log(
         `[latencia] ${deviceKey} tool ${functionCall.name} tardó ${Date.now() - toolStartedAt} ms`,
       );
+      const failed = isRecord(toolOutput) && 'error' in toolOutput;
+      if (functionCall.name === 'report_threat' && !failed) {
+        bridge.threatReported = true;
+      }
+      if (functionCall.name === END_CALL_TOOL && !failed && !bridge.hangup) {
+        this.logger.log(
+          `Doorbell ${deviceKey}: end_call, cuelga tras la despedida`,
+        );
+        bridge.hangup = {
+          requestedAt: Date.now(),
+          // Red de seguridad: si la despedida no llega, se cuelga igual.
+          timer: setTimeout(
+            () => this.finish(deviceKey, 'visitor_goodbye'),
+            HANGUP_MAX_WAIT_MS,
+          ),
+        };
+      }
       this.send(bridge.openaiWs, {
         type: 'conversation.item.create',
         item: {
@@ -883,6 +957,77 @@ export class RealtimeWsBridgeService implements OnModuleDestroy {
       this.requestResponse(bridge, { type: 'response.create' });
     }
     return true;
+  }
+
+  /**
+   * Respaldo del servidor: si el visitante dijo algo amenazante, la alerta
+   * sale aunque la IA todavía no haya llamado `report_threat`.
+   */
+  private checkThreat(deviceKey: string, transcript: string): void {
+    const bridge = this.bridges.get(deviceKey);
+    const threat = detectThreat(transcript);
+    if (!bridge || bridge.closed || !threat) {
+      return;
+    }
+    this.logger.warn(
+      `Doorbell ${deviceKey}: amenaza detectada ("${threat.match}")`,
+    );
+    void this.alerts
+      .raise({
+        sessionKey: deviceKey,
+        kind: threat.kind,
+        quote: transcript,
+        description: null,
+        source: 'keyword',
+      })
+      .catch((error: unknown) =>
+        this.logger.error(
+          `No se pudo crear la alerta de ${deviceKey}: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+
+    if (!bridge.threatReported) {
+      bridge.threatReported = true;
+      // Sin response.create: la respuesta en curso (o la siguiente) ya la ve.
+      this.send(bridge.openaiWs, {
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'system',
+          content: [{ type: 'input_text', text: KEYWORD_THREAT_NOTE }],
+        },
+      });
+    }
+  }
+
+  /** Lleva la cuenta de hasta cuándo suena en la bocina lo ya enviado. */
+  private trackDeviceAudio(bridge: BridgeState, bytes: number): void {
+    const now = Date.now();
+    if (bridge.deviceAudioEndsAt < now) {
+      // La bocina estaba callada: el ESP32 junta colchón antes de sonar.
+      bridge.deviceAudioEndsAt = now + DEVICE_PREBUFFER_MS;
+    }
+    bridge.deviceAudioEndsAt += bytes / DEVICE_BYTES_PER_MS;
+  }
+
+  /** Cuelga cuando la despedida termine de sonar en la puerta. */
+  private scheduleHangup(deviceKey: string, bridge: BridgeState): void {
+    if (!bridge.hangup) {
+      return;
+    }
+    if (bridge.hangup.timer) {
+      clearTimeout(bridge.hangup.timer);
+    }
+    const waitMs =
+      Math.max(0, bridge.deviceAudioEndsAt - Date.now()) + HANGUP_TAIL_MS;
+    this.logger.log(
+      `Doorbell ${deviceKey}: colgando en ${Math.round(waitMs)} ms`,
+    );
+    bridge.callbacks.onDisplay('speaking');
+    bridge.hangup.timer = setTimeout(
+      () => this.finish(deviceKey, 'visitor_goodbye'),
+      waitMs,
+    );
   }
 
   private send(ws: WebSocket, payload: Record<string, unknown>): void {

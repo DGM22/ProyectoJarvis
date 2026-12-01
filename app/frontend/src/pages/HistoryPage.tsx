@@ -10,6 +10,8 @@ const FILTERS: Array<{ value: HistoryFilter; label: string }> = [
   { value: 'ai', label: 'Atendió Jarvis' },
   { value: 'owner', label: 'Contestaste' },
   { value: 'recognized', label: 'Reconocidos' },
+  { value: 'unrecognized', label: 'No reconocidos' },
+  { value: 'door_opened', label: 'Puerta abierta' },
   { value: 'missed', label: 'Sin respuesta' },
 ];
 
@@ -43,21 +45,23 @@ export function HistoryPage() {
     <div className="space-y-5">
       <header className="flex items-end justify-between gap-3">
         <div>
-          <h1 className="text-title text-text-hi">Visitas</h1>
+          <h1 className="m-0 text-[28px] font-semibold leading-tight text-text-hi md:text-display">
+            Visitas
+          </h1>
           <p className="mt-1 text-sm text-text-mid">Todo lo que pasó en la puerta.</p>
         </div>
         <button
           type="button"
           onClick={() => void refresh()}
           aria-label="Actualizar"
-          className="rounded-xl border border-border bg-overlay p-2.5 text-text-mid transition-colors hover:text-text-hi"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-overlay text-text-mid transition-colors hover:text-text-hi"
         >
           <RefreshCw size={16} />
         </button>
       </header>
 
       {/* Chips con scroll horizontal en el celular. */}
-      <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {FILTERS.map(({ value, label }) => (
           <button
             key={value}
@@ -65,7 +69,7 @@ export function HistoryPage() {
             onClick={() => setFilter(value)}
             aria-pressed={filter === value}
             className={cn(
-              'shrink-0 rounded-full border px-3.5 py-1.5 text-sm transition-colors',
+              'shrink-0 rounded-full border px-3.5 py-2 text-sm transition-colors',
               filter === value
                 ? 'border-accent-400 bg-accent-wash text-accent-400'
                 : 'border-border bg-overlay text-text-mid hover:text-text-hi',

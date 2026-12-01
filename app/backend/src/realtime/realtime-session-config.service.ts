@@ -1,21 +1,19 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ActivityLogService } from '../activity-log/activity-log.service';
-import { AgentsService } from '../agents/agents.service';
-import {
-  DOORBELL_AGENT_SLUG,
-  DOORBELL_OPERATIONAL_RULES,
-} from '../agents/doorbell-agent.constants';
-import {
-  SECURITY_AGENT_SLUG,
-  SECURITY_OPERATIONAL_RULES,
-} from '../agents/security-agent.constants';
 import { ConsultService } from '../consult/consult.service';
+import { VisitorRulesService } from '../home/visitor-rules.service';
 import { HouseholdService } from '../household/household.service';
-import { KbFactsService } from '../knowledge-base/kb-facts.service';
 import type { SessionMode } from '../skills/skill.interface';
 import { SkillsRegistryService } from '../skills/skills-registry.service';
 import { isRealtimeVoice, type RealtimeVoice } from './realtime-voices';
+import {
+  CONSULT_OPERATIONAL_RULES,
+  DOORBELL_DO_NOT_DISTURB_INSTRUCTIONS,
+  DOORBELL_OPERATIONAL_RULES,
+  DOORBELL_SYSTEM_PROMPT,
+  OWNER_OPERATIONAL_RULES,
+  OWNER_SYSTEM_PROMPT,
+} from './security-prompts';
 
 export type { SessionMode };
 
@@ -86,27 +84,19 @@ export type SessionConfigOptions = {
   ownerAvailable?: boolean;
 };
 
-/** Instrucciones del timbre cuando el dueño no quiere que lo llamen. */
-export const DOORBELL_DO_NOT_DISTURB_INSTRUCTIONS =
-  'El dueño activó "no molestar": NO puedes llamarlo ni pasarle al visitante. Atiende tú solo: ' +
-  'pregunta a quién busca y a qué viene, resuelve lo que puedas y, si hace falta algo del dueño, ' +
-  'toma un recado completo (nombre, motivo y contacto) y guárdalo con kb_save_fact. ' +
-  'No digas que el dueño no está en casa ni si hay alguien: solo que por ahora no puede atender.';
-
 /**
  * Construye la configuración de sesión Realtime compartida por WebRTC y por el
- * puente WebSocket del ESP32, según la persona (Jarvis, timbre o seguridad).
+ * puente WebSocket del ESP32, según la cara del agente de seguridad (timbre o
+ * gente de la casa, con o sin consulta).
  */
 @Injectable()
 export class RealtimeSessionConfigService {
   constructor(
     private readonly configService: ConfigService,
     private readonly skillsRegistry: SkillsRegistryService,
-    private readonly activityLogService: ActivityLogService,
-    private readonly agentsService: AgentsService,
-    private readonly kbFactsService: KbFactsService,
     private readonly householdService: HouseholdService,
     private readonly consultService: ConsultService,
+    private readonly visitorRules: VisitorRulesService,
   ) {}
 
   /**
@@ -156,11 +146,7 @@ export class RealtimeSessionConfigService {
       timeStyle: 'short',
     });
 
-    const [kbCoreContext, householdContext] = await Promise.all([
-      this.kbFactsService.buildCoreContextSummary(),
-      this.householdService.buildContextSummary(),
-    ]);
-
+    const householdContext = await this.householdService.buildContextSummary();
     const common = [
       `Current local datetime: ${now} (${timezone}).`,
       householdContext,
@@ -169,40 +155,30 @@ export class RealtimeSessionConfigService {
     let instructions: Array<string | undefined>;
     if (mode === 'doorbell') {
       instructions = [
-        await this.agentsService.getSystemPrompt(DOORBELL_AGENT_SLUG),
+        DOORBELL_SYSTEM_PROMPT,
         DOORBELL_OPERATIONAL_RULES,
+        await this.visitorRules.buildDoorbellInstructions(),
         ...common,
         'When the visitor sends a text message during the call, treat it as first-class input.',
         options.ownerAvailable === false ? DOORBELL_DO_NOT_DISTURB_INSTRUCTIONS : undefined,
         options.extraInstructions,
-        kbCoreContext,
       ];
-    } else if (mode === 'security') {
-      if (!options.consultId) {
+    } else {
+      if (mode === 'security' && !options.consultId) {
         throw new BadRequestException('consultId is required in security mode');
       }
       instructions = [
-        await this.agentsService.getSystemPrompt(SECURITY_AGENT_SLUG),
-        SECURITY_OPERATIONAL_RULES,
+        OWNER_SYSTEM_PROMPT,
+        OWNER_OPERATIONAL_RULES,
         ...common,
-        this.consultService.buildOwnerContext(options.consultId),
-        'After a tool succeeds, confirm the result briefly in clear neutral Spanish.',
+        mode === 'security' && options.consultId
+          ? [CONSULT_OPERATIONAL_RULES, this.consultService.buildOwnerContext(options.consultId)].join('\n')
+          : [
+              'Abre la conversación con un saludo muy corto en español (por ejemplo "Hola, aquí Jarvis, ¿qué revisamos?") y espera.',
+              this.consultService.buildActiveContextSummary(),
+            ].join('\n'),
+        'When the user sends a text message during the call, treat it as first-class input with the same priority as speech.',
         options.extraInstructions,
-        kbCoreContext,
-      ];
-    } else {
-      instructions = [
-        'You are Jarvis, a helpful voice assistant for the owner of the house.',
-        'Open every conversation with exactly this short greeting in Spanish: "Hola, ¿en qué te puedo ayudar?" Then stop and wait for the user.',
-        ...common,
-        'When the owner asks to add or update someone who lives in the house, use household_save_member.',
-        'When the user says to remember something lasting about the house, preferences, or procedures, call kb_save_fact with a clear canonical_text. Use kb_search when you need details beyond the core knowledge block.',
-        'When the user sends a text message during the call, treat it as first-class input with the same priority as speech. Use any details in that text as ground truth for tools.',
-        'After a tool succeeds, confirm the result briefly in clear neutral Spanish (not English-accented) unless the user prefers English.',
-        this.consultService.buildActiveContextSummary(),
-        options.extraInstructions,
-        kbCoreContext,
-        await this.activityLogService.buildContextSummary(10),
       ];
     }
 

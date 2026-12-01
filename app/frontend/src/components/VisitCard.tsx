@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { AlertTriangle, Bell, BellOff, Bot, ChevronDown, ScanFace, User } from 'lucide-react';
+import { AlertTriangle, Bell, BellOff, Bot, ChevronDown, DoorOpen, ScanFace, User } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { VisitHistoryItem } from '@/lib/api/interactions';
 
@@ -128,6 +128,11 @@ export function VisitCard({ visit }: { visit: VisitHistoryItem }) {
               {visit.handledByAi ? 'Atendió Jarvis' : 'Contestaste'}
             </Flag>
             {recognitionFlag(visit)}
+            {visit.doorOpened && (
+              <Flag icon={<DoorOpen size={11} />} tone="ok">
+                Puerta abierta
+              </Flag>
+            )}
             {notificationFlag(visit)}
             {visit.errors > 0 && (
               <Flag icon={<AlertTriangle size={11} />} tone="danger">

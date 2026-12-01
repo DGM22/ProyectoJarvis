@@ -1,13 +1,14 @@
 # Proyecto Jarvis
 
-MVP de chat de voz con **Jarvis** usando:
+**Jarvis** es el agente de seguridad de la puerta: atiende el timbre, reconoce a la gente de la casa por su rostro, abre y valida el cierre de la puerta, y llama al dueño cuando hace falta una decisión.
 
 - **Backend:** NestJS + Sequelize (Postgres 17)
 - **Frontend:** React + TypeScript (Vite)
 - **Voz:** OpenAI Realtime API sobre WebRTC
-- **Skills:** casa, knowledge base y consulta del timbre (function tools via sideband WebSocket)
+- **Rostros:** contenedor `faceid` local (OpenCV YuNet + SFace en CPU); AWS Rekognition opcional con `FACE_PROVIDER=rekognition`
+- **Skills:** solo de seguridad — reconocimiento facial, puerta, llamadas del timbre, estado e historial (function tools via sideband WebSocket)
 
-El audio viaja directo entre el navegador y OpenAI. El backend negocia el SDP (unified interface), registra las tools/skills en la sesión y abre un **sideband WebSocket** para ejecutar acciones de la casa cuando la IA las pide.
+El audio viaja directo entre el navegador y OpenAI. El backend negocia el SDP (unified interface), registra las tools/skills en la sesión y abre un **sideband WebSocket** para ejecutar las acciones de seguridad cuando la IA las pide.
 
 ## Estructura
 
@@ -22,11 +23,13 @@ ProyectoJarvis/
 └── app/
     ├── backend/
     │   ├── src/devices/         # ESP32 registry + WS /devices
-    │   ├── src/skills/          # Casa, knowledge base y timbre
+    │   ├── src/door/            # Estado de la puerta y validación del cierre
+    │   ├── src/skills/          # Rostro, puerta, timbre, estado e historial
     │   ├── src/realtime/        # WebRTC proxy + WS bridge + sideband
     │   └── sequelize/
     ├── frontend/
-    └── wakeword/                # openWakeWord hey_jarvis
+    ├── wakeword/                # openWakeWord hey_jarvis
+    └── faceid/                  # Reconocimiento facial local (YuNet + SFace)
 ```
 
 ## Requisitos
@@ -77,15 +80,38 @@ pnpm run dev
 3. Backend reenvía a OpenAI con session config (modelo, voz, tools, instructions).
 4. Backend lee `call_id` del header `Location` y abre sideband WS.
 5. Backend devuelve SDP answer al frontend; el audio fluye browser ↔ OpenAI.
-6. Cuando pides algo de la casa (quién vive ahí, recordar un dato, atender el timbre), la IA emite un `function_call` y el sideband ejecuta la skill. Jarvis confirma por voz.
+6. Cuando pides algo de seguridad (quién vino, abrir o asegurar la puerta, atender el timbre), la IA emite un `function_call` y el sideband ejecuta la skill. Jarvis confirma por voz.
 
 ## Skills disponibles
 
-| Skill | Tools |
-|-------|-------|
-| Casa | `household_list`, `household_save_member` |
-| Knowledge base | `kb_search`, `kb_save_fact` |
-| Timbre | `call_owner`, `instruct_doorbell`, `end_consult` |
+Las tools se publican por lista blanca según quién habla (`src/skills/session-tools.ts`). Toda sesión del ESP32 es "timbre": quien está afuera nunca recibe tools de la casa.
+
+| Skill | Timbre (visitante) | App (gente de la casa) |
+|-------|--------------------|------------------------|
+| Identidad | `verify_face` — reconoce al dueño, residentes e invitados; dueño y residentes entran solos | — |
+| Puerta | — | `open_door`, `secure_door` (cierra y espera la confirmación del ESP32) |
+| Timbre | `call_owner` | `instruct_doorbell`, `connect_visitor`, `end_consult` |
+| Seguridad | — | `security_status`, `security_recent_events` |
+
+### Reconocimiento facial: reglas de seguridad
+
+`verify_face` graba ~3.5 s de la cámara mientras el visitante gira la cabeza y solo abre si **todo** se cumple:
+
+| Regla | Valor | Por qué |
+|---|---|---|
+| Al menos 2 frames sobre el umbral | `FACE_LOCAL_THRESHOLD=50` | 5,749 desconocidos de LFW llegaron a 36.9 contra la foto del dueño; el dueño con fotos tipo cámara, ≥ 65.8 |
+| Prueba de vida: la cabeza gira | `FACE_MIN_YAW_RANGE=0.3` | Una foto o pantalla inclinada ±45° solo mueve 0.18; una cabeza real, ±0.25–0.67 |
+| El giro es de la misma persona | `FACE_SAME_PERSON_FLOOR=35` | Una cara girada de otra persona nunca pasó de 30.2: no sirve enseñar la foto y girar la cabeza propia |
+| Una sola persona en cuadro | otra cara ≥ 40% del tamaño | Nadie se cuela detrás; un peatón lejano no cuenta |
+| Cara cerca de la cámara | ≥ 60 px de ancho | Más lejos no hay detalle para decidir |
+| Rol | dueño o residente | Los invitados reconocidos pasan por el dueño |
+| Intentos | sin límite (se quitó el tope por sesión y el bloqueo global) | Se puede volver a escanear las veces que haga falta; las demás reglas siguen aplicando |
+
+Al modelo (y al visitante) solo le llega el resultado y una guía, nunca la similitud ni el umbral: con esa pista se podría ir afinando una foto falsa. El puerto de `faceid` solo escucha en `127.0.0.1` y exige `FACEID_TOKEN`.
+
+Límites conocidos: un video del dueño girando la cabeza en una pantalla de buena calidad no está descartado (no hay sensor de profundidad), y la calibración usó fotos simuladas de la cámara, no la cámara física.
+
+Después de cada apertura el backend valida que la puerta haya quedado cerrada: si el ESP32 no reporta `door.state: closed`, reintenta con `door.close` y, si sigue sin confirmar, deja un error `door_not_closed` en el historial. Con firmware que no reporta estado el cierre nunca se da por verificado. Si se instala el sensor magnético, su telemetría `door_contact` manda sobre la posición del servo.
 
 ## Endpoints backend
 

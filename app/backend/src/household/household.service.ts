@@ -31,6 +31,7 @@ export interface HouseholdMemberDto {
 export interface MemberFacePhoto {
   memberId: number;
   name: string;
+  role: HouseholdRole;
   photo: Buffer;
 }
 
@@ -202,18 +203,19 @@ export class HouseholdService implements OnModuleInit {
     return { data: member.facePhoto, mime: member.facePhotoMime };
   }
 
-  /** Fotos de referencia de los dueños, para la verificación del timbre. */
-  async listOwnerFacePhotos(): Promise<MemberFacePhoto[]> {
-    const owners = await this.memberModel.findAll({
-      where: { role: 'owner' },
+  /** Fotos de referencia de las personas activas, para el reconocimiento en la puerta. */
+  async listFacePhotos(): Promise<MemberFacePhoto[]> {
+    const members = await this.memberModel.findAll({
+      where: { active: true },
       order: [['id', 'ASC']],
     });
-    return owners
-      .filter((owner) => owner.facePhoto && owner.facePhoto.length > 0)
-      .map((owner) => ({
-        memberId: owner.id,
-        name: owner.name,
-        photo: owner.facePhoto as Buffer,
+    return members
+      .filter((member) => member.facePhoto && member.facePhoto.length > 0)
+      .map((member) => ({
+        memberId: member.id,
+        name: member.name,
+        role: member.role,
+        photo: member.facePhoto as Buffer,
       }));
   }
 

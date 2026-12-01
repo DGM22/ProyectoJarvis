@@ -61,3 +61,11 @@ firmware/**/.vscode/
 
 # Respaldos locales de la BD (traen datos personales)
 backups/
+
+# Detector de puerta ESP8266 (WiFi + token)
+firmware-detector-puerta/detector_puerta/secrets.h
+firmware-detector-puerta/.pio/
+
+# Detector de luz ESP8266 (WiFi + token)
+firmware-detector-luz/detector_luz/secrets.h
+firmware-detector-luz/.pio/

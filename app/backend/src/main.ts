@@ -35,6 +35,8 @@ async function bootstrap() {
     '/household',
     raw({ type: ['image/jpeg', 'image/png'], limit: FACE_PHOTO_MAX_BYTES }),
   );
+  // Abrir la puerta lleva la ráfaga de la cámara del celular (validación facial).
+  app.use('/devices/door/open', json({ limit: '4mb' }));
   app.use(json());
 
   // Detrás de Cloudflare → Traefik: la IP real y el protocolo vienen en

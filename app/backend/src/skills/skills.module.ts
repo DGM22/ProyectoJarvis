@@ -1,46 +1,66 @@
 import { Module } from '@nestjs/common';
-import { ActivityLogModule } from '../activity-log/activity-log.module';
+import { AlertsModule } from '../alerts/alerts.module';
 import { ConsultModule } from '../consult/consult.module';
-import { HomeModule } from '../home/home.module';
+import { CameraHubModule } from '../devices/camera-hub.module';
+import { DoorModule } from '../door/door.module';
 import { FaceVerificationModule } from '../face-verification/face-verification.module';
-import { HouseholdModule } from '../household/household.module';
-import { KnowledgeBaseModule } from '../knowledge-base/knowledge-base.module';
+import { HomeModule } from '../home/home.module';
+import { CallSkill } from './call/call.skill';
 import { ConsultSkill } from './consult/consult.skill';
-import { HouseholdSkill } from './household/household.skill';
+import { DoorSkill } from './door/door.skill';
 import { IdentitySkill } from './identity/identity.skill';
-import { KnowledgeBaseSkill } from './knowledge-base/kb.skill';
+import { SecuritySkill } from './security/security.skill';
 import { SKILLS } from './skill.interface';
+import { ThreatSkill } from './threat/threat.skill';
 import { SkillsRegistryService } from './skills-registry.service';
 
 /**
- * Registra las skills de la casa y el registro que las despacha.
+ * Registra las skills de seguridad y el registro que las despacha.
  *
  * El provider `SKILLS` agrupa todas las instancias en un arreglo para que
  * `SkillsRegistryService` no dependa de cada skill por separado.
  */
 @Module({
   imports: [
-    ActivityLogModule,
-    KnowledgeBaseModule,
-    HouseholdModule,
+    AlertsModule,
     ConsultModule,
+    CameraHubModule,
+    DoorModule,
     FaceVerificationModule,
     HomeModule,
   ],
   providers: [
-    KnowledgeBaseSkill,
-    HouseholdSkill,
-    ConsultSkill,
     IdentitySkill,
+    DoorSkill,
+    ConsultSkill,
+    SecuritySkill,
+    ThreatSkill,
+    CallSkill,
     {
       provide: SKILLS,
       useFactory: (
-        knowledgeBaseSkill: KnowledgeBaseSkill,
-        householdSkill: HouseholdSkill,
-        consultSkill: ConsultSkill,
         identitySkill: IdentitySkill,
-      ) => [knowledgeBaseSkill, householdSkill, consultSkill, identitySkill],
-      inject: [KnowledgeBaseSkill, HouseholdSkill, ConsultSkill, IdentitySkill],
+        doorSkill: DoorSkill,
+        consultSkill: ConsultSkill,
+        securitySkill: SecuritySkill,
+        threatSkill: ThreatSkill,
+        callSkill: CallSkill,
+      ) => [
+        identitySkill,
+        doorSkill,
+        consultSkill,
+        securitySkill,
+        threatSkill,
+        callSkill,
+      ],
+      inject: [
+        IdentitySkill,
+        DoorSkill,
+        ConsultSkill,
+        SecuritySkill,
+        ThreatSkill,
+        CallSkill,
+      ],
     },
     SkillsRegistryService,
   ],

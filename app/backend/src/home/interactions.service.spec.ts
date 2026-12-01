@@ -24,6 +24,11 @@ function setup() {
   const notificationModel = model();
   const recognitionModel = model();
   const errorModel = model();
+  const demoApi = {
+    linkInteraction: jest.fn(),
+    aiResponse: jest.fn(),
+    interactionEnded: jest.fn(),
+  };
   const sequelize = { query: jest.fn().mockResolvedValue([{ person_id: 1 }, { person_id: 2 }]) };
 
   const service = new InteractionsService(
@@ -38,6 +43,7 @@ function setup() {
     {} as never,
     {} as never,
     sequelize as never,
+    demoApi as never,
   );
   service.onModuleInit();
 

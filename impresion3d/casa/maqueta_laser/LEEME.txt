@@ -1,0 +1,50 @@
+JARVIS HOME (IOTEAM) – ARCHIVOS PARA CORTE LÁSER
+================================================
+
+QUÉ HAY AQUÍ
+- hojas/      -> Lo que se manda a la cortadora. Piezas ya acomodadas en hojas de 600 × 300 mm.
+                 Todas son de MDF 3 mm (no se usa acrílico).
+                 Cada hoja viene en SVG y en DXF; usen el formato que les pida el taller.
+- piezas/     -> Cada pieza suelta (SVG y DXF), por si necesitan reacomodar o recortar una sola.
+- vista_previa_hojas.png -> Las hojas con el nombre de cada pieza. SOLO para revisar, no se corta.
+- generar.py  -> El script que hace todo. Si cambian una medida, se vuelve a correr y regenera todo.
+
+COLORES
+- ROJO, línea fina  = CORTE
+- AZUL, línea fina  = GRABADO DE LÍNEA (vector con poca potencia: camino de piedras y tableros de la puerta)
+- NEGRO relleno     = GRABADO RELLENO (raster: texto de la placa)
+En el DXF van por capas: CORTE, GRABADO_LINEA, GRABADO_RELLENO.
+Confirmen con el encargado que esa sea la convención de su cortadora.
+
+ANTES DE CORTAR (IMPORTANTE)
+1. Midan el grosor real del MDF con vernier. Si no es 3.0 mm, cambien T en generar.py y vuelvan a correrlo:
+       pip install shapely ezdxf matplotlib
+       python3 generar.py
+2. Si la cama de la cortadora no es de al menos 600 × 300 mm, cambien CAMA y vuelvan a correrlo.
+3. Los archivos NO traen huecos para componentes ni pasacables; esos los hace el equipo después.
+   Solo se cortan la puerta, la ventana y las ranuras/dedos de las uniones.
+4. Si quieren uniones a presión (sin pegamento), hagan un corte de prueba y ajusten KERF (0.1–0.2).
+   Con KERF = 0 quedan un poco flojas y se pegan con resistol blanco.
+
+PIEZAS (11, todas de MDF 3 mm)
+- base_tapa ........ 400 × 300  piso del porche; ranuras para fachada y muros del cuarto
+- base_fondo ....... 400 × 300  fondo de la caja de electrónica
+- base_frente ...... 400 × 50   frente de la caja (aquí se pega la placa)
+- base_lado_A/B .... 300 × 50   lados de la caja (iguales; el borde liso va hacia atrás)
+  (la parte trasera de la caja queda ABIERTA: no lleva pared, para ver y conectar la electrónica)
+- fachada .......... 384 × 253  con hueco de puerta y ventana
+- cuarto_lado_A/B .. 142 × 253  muros laterales del cuarto (iguales; uno se voltea)
+- techo ............ 384 × 142
+- puerta ........... 74.5 × 174.5
+- placa_nombre ..... 120 × 30   "JARVIS HOME · IOTEAM"
+
+HUECOS DE LA FACHADA
+- Ventana 80 × 80 (queda abierta, sin vidrio)
+- Puerta 75 × 175 (abierta desde abajo)
+
+ORDEN DE ARMADO
+1. Caja de la base: fondo + frente + lados, y la tapa encima. La parte de atrás queda abierta,
+   así que la electrónica se mete y se conecta por ahí.
+2. Fachada y muros del cuarto: sus pestañas entran en las ranuras de la tapa.
+3. Techo encima del cuarto.
+4. Puerta con bisagras impresas en 3D; placa al frente.
